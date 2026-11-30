@@ -10,6 +10,15 @@ import { AuthProvider } from '@/context/AuthContext';
 import { LanguageProvider } from '@/context/LanguageContext';
 import { LuxuryPageLoader } from '@/components/ui/LuxuryPageLoader';
 import { SectionErrorBoundary } from '@/components/ui/SectionErrorBoundary';
+import { JsonLd } from '@/components/seo/JsonLd';
+import {
+  BRAND,
+  DEFAULT_SEO_KEYWORDS,
+  SITE_URL,
+  buildOrganizationSchema,
+  buildWebSiteSchema,
+  toAbsoluteUrl,
+} from '@/lib/seo';
 import { Suspense } from 'react';
 
 const displaySerif = Newsreader({
@@ -41,8 +50,65 @@ const urduNastaliq = Noto_Nastaliq_Urdu({
 });
 
 export const metadata: Metadata = {
-  title: 'IFAQA Herbal Remedies | Pure Unani & Ayurvedic Remedies',
-  description: 'Traditional Unani and Ayurvedic herbal powders, electuaries, and distillates prepared cleanly with natural botanicals and dispatched across India.',
+  metadataBase: new URL(SITE_URL),
+  applicationName: BRAND.name,
+  title: `${BRAND.name} | Pure Unani & Ayurvedic Remedies India`,
+  description:
+    'Shop authentic Unani and Ayurvedic herbal powders, electuaries (Majun), syrups (Sharbat), and botanical oils crafted in small batches in Saharanpur with Pan-India delivery and Cash on Delivery.',
+  keywords: DEFAULT_SEO_KEYWORDS,
+  authors: [{ name: BRAND.name, url: SITE_URL }],
+  creator: BRAND.name,
+  publisher: BRAND.name,
+  category: 'Health & Herbal Medicine',
+  alternates: {
+    canonical: SITE_URL,
+    types: {
+      'text/plain': [
+        { url: `${SITE_URL}/llms.txt`, title: 'IFAQA LLMs Store Summary' },
+        { url: `${SITE_URL}/llms-full.txt`, title: 'IFAQA LLMs Complete Catalog' },
+      ],
+    },
+  },
+  openGraph: {
+    type: 'website',
+    locale: 'en_IN',
+    url: SITE_URL,
+    siteName: BRAND.name,
+    title: `${BRAND.name} | Pure Unani & Ayurvedic Remedies India`,
+    description:
+      'Authentic Unani & Ayurvedic formulations crafted in Saharanpur from whole botanicals, natural forest honey, and zero synthetic steroids.',
+    images: [
+      {
+        url: toAbsoluteUrl(BRAND.defaultOgImagePath),
+        alt: `${BRAND.name} — Pure Unani & Ayurvedic Dispensary`,
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: `${BRAND.name} | Pure Unani & Ayurvedic Remedies India`,
+    description:
+      'Traditional Unani & Ayurvedic Majun, Safoof, Sharbat, Arq, and Raughan crafted cleanly in Saharanpur and shipped across India.',
+    images: [toAbsoluteUrl(BRAND.defaultOgImagePath)],
+  },
+  robots: {
+    index: true,
+    follow: true,
+    googleBot: {
+      index: true,
+      follow: true,
+      'max-video-preview': -1,
+      'max-image-preview': 'large',
+      'max-snippet': -1,
+    },
+  },
+  icons: {
+    icon: '/images/logo.png',
+    apple: '/images/logo.png',
+  },
+  verification: {
+    google: process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION || undefined,
+  },
 };
 
 export const viewport: Viewport = {
@@ -64,6 +130,8 @@ export default function RootLayout({
       className={`${displaySerif.variable} ${interfaceSans.variable} ${metaMono.variable} ${urduNastaliq.variable}`}
     >
       <body className="bg-ifaqa-linen text-ifaqa-plum antialiased min-h-screen flex flex-col font-sans overflow-x-clip selection:bg-ifaqa-plum selection:text-ifaqa-linen">
+        <JsonLd data={buildOrganizationSchema()} />
+        <JsonLd data={buildWebSiteSchema()} />
         <LanguageProvider>
           <AuthProvider>
             <CartProvider>
