@@ -41,6 +41,9 @@ export function createFreshRecaptcha(
 
   const verifier = new RecaptchaVerifier(auth, freshSlot, {
     size: 'invisible',
+    'expired-callback': () => {
+      clearRecaptchaSlot(containerId, recaptchaRef);
+    },
   });
   recaptchaRef.current = verifier;
   return verifier;

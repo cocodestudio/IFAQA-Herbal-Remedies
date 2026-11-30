@@ -26,10 +26,27 @@ export function roundUsdCents(priceUSD: number, quantity: number = 1): number {
   return (Math.round(priceUSD * 100) * quantity) / 100;
 }
 
+export function normalizePhoneToE164(phone: string): string | null {
+  if (!phone || typeof phone !== 'string') return null;
+  const cleaned = phone.trim().replace(/[\s()-]+/g, '');
+  if (!cleaned) return null;
+
+  if (cleaned.startsWith('+')) {
+    return /^\+[1-9]\d{9,14}$/.test(cleaned) ? cleaned : null;
+  }
+
+  const digits = cleaned.replace(/[^0-9]/g, '').replace(/^0+/, '');
+  if (digits.length === 10) {
+    return `+91${digits}`;
+  }
+  if (digits.length === 12 && digits.startsWith('91')) {
+    return `+${digits}`;
+  }
+  return null;
+}
+
 export function validateE164Phone(phone: string): boolean {
-  if (!phone || typeof phone !== 'string') return false;
-  const cleanPhone = phone.trim().replace(/\s+/g, '');
-  return /^\+[1-9]\d{9,14}$/.test(cleanPhone);
+  return normalizePhoneToE164(phone) !== null;
 }
 
 export function validatePostalCode(code: string): boolean {

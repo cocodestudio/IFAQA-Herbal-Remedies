@@ -4,9 +4,10 @@ import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
-import { RecaptchaVerifier, signInWithPhoneNumber, ConfirmationResult } from 'firebase/auth';
+import { RecaptchaVerifier, ConfirmationResult } from 'firebase/auth';
 import { auth as firebaseAuth } from '@/lib/firebase';
-import { clearRecaptchaSlot, createFreshRecaptcha } from '@/lib/recaptcha';
+import { sendFirebasePhoneOtp } from '@/lib/phone-auth';
+import { normalizePhoneToE164 } from '@/lib/formatters';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { Button3D } from '@/components/ui/Button3D';
@@ -27,6 +28,7 @@ export default function SignInPage() {
   const { user, isAuthenticated, signInWithTestAccount, signOut } = useAuth();
   const { t } = useLanguage();
   const [phoneNumber, setPhoneNumber] = useState('');
+  const [sentPhone, setSentPhone] = useState('');
   const [step, setStep] = useState<'phone' | 'otp'>('phone');
   const [otpCode, setOtpCode] = useState(['', '', '', '', '', '']);
   const [loading, setLoading] = useState(false);
@@ -76,73 +78,29 @@ export default function SignInPage() {
   const handleSendOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    const cleaned = phoneNumber.replace(/\s+/g, '');
-    if (cleaned.length < 10) {
-      setError(content.errValidPhone);
-      return;
-    }
-
-    const e164Phone = cleaned.startsWith('+')
-      ? cleaned
-      : `+91${cleaned.replace(/^0+/, '')}`;
-
     setLoading(true);
-    if (firebaseAuth && process.env.NEXT_PUBLIC_MOCK_FALLBACK !== 'true') {
-      try {
-        const verifier = createFreshRecaptcha(firebaseAuth, 'recaptcha-container', recaptchaRef);
-        confirmationRef.current = await signInWithPhoneNumber(
-          firebaseAuth,
-          e164Phone,
-          verifier
-        );
-        setLoading(false);
-        setStep('otp');
-        setResendTimer(30);
-        return;
-      } catch (err: any) {
-        clearRecaptchaSlot('recaptcha-container', recaptchaRef);
-        setLoading(false);
-        const code = err?.code || '';
-        if (code === 'auth/invalid-phone-number') {
-          setError(content.errValidPhone);
-        } else if (code === 'auth/too-many-requests') {
-          setError('Too many SMS attempts. Please wait a few minutes or use the test account below.');
-        } else if (code === 'auth/billing-not-enabled') {
-          setError('Live SMS requires Firebase Blaze plan (or Firebase Console test phone numbers). You can also use the test account below.');
-        } else if (
-          code === 'auth/operation-not-allowed' ||
-          code === 'auth/billing-not-enabled'
-        ) {
-          // On localhost/dev: Firebase blocks India SMS region or billing.
-          // Fall through to test-OTP screen so test phone numbers still work.
-          const isLocalhost =
-            typeof window !== 'undefined' &&
-            (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-          if (isLocalhost) {
-            confirmationRef.current = null; // signal: use mock verify path
-            setLoading(false);
-            setStep('otp');
-            setResendTimer(0);
-            setError('Live SMS blocked on localhost. Enter your Firebase test code (e.g. 123456) below.');
-            return;
-          }
-          setError(
-            code === 'auth/billing-not-enabled'
-              ? 'Firebase billing not enabled for SMS. Enable Blaze plan or add test phone numbers in Firebase Console.'
-              : `SMS for India (+91) blocked in Firebase Console. Go to Authentication → Settings → SMS region policy → Allow India (+91).`
-          );
-        } else {
-          setError(`${err?.message || 'Unable to send SMS code.'} (${code || 'error'})`);
-        }
-        return;
-      }
-    }
 
-    setTimeout(() => {
-      setLoading(false);
+    try {
+      const outcome = await sendFirebasePhoneOtp({
+        auth: firebaseAuth,
+        phoneInput: phoneNumber,
+        containerId: 'recaptcha-container',
+        recaptchaRef,
+      });
+      confirmationRef.current = outcome.confirmationResult;
+      setSentPhone(outcome.e164Phone);
+      if (outcome.notice) {
+        setError(outcome.notice);
+        setResendTimer(0);
+      } else {
+        setResendTimer(30);
+      }
       setStep('otp');
-      setResendTimer(30);
-    }, 300);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to send SMS code.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleOtpChange = (index: number, value: string) => {
@@ -210,10 +168,7 @@ export default function SignInPage() {
 
     setTimeout(() => {
       setLoading(false);
-      const cleaned = phoneNumber.trim().replace(/\s+/g, '');
-      const formatted = cleaned.startsWith('+')
-        ? cleaned
-        : `+91${cleaned.replace(/^0+/, '')}`;
+      const formatted = sentPhone || normalizePhoneToE164(phoneNumber) || '+919729840336';
       signInWithTestAccount(formatted);
       triggerNavigationProgress('/account');
       router.push('/account');
@@ -352,7 +307,9 @@ export default function SignInPage() {
                     {step === 'phone' ? content.title : content.enterOtpTitle}
                   </h1>
                   <p className="text-sm text-[#5A6962] mt-1.5 leading-relaxed">
-                    {step === 'phone' ? content.subtitle : `${content.enterOtpSubtitle} ${phoneNumber}`}
+                    {step === 'phone'
+                      ? content.subtitle
+                      : `Code sent to ${sentPhone || `+91 ${phoneNumber}`}. SMS usually arrives in 30–60s (check Spam/Blocked SMS if delayed).`}
                   </p>
                 </div>
 
@@ -380,7 +337,7 @@ export default function SignInPage() {
                           onChange={(e) => setPhoneNumber(e.target.value)}
                           className="flex-1 px-3.5 text-sm font-mono text-ifaqa-plum placeholder:text-[#5A6962]/60 focus:outline-none bg-transparent tabular-nums"
                           autoFocus
-                          maxLength={12}
+                          maxLength={16}
                         />
                       </div>
                       <p className="text-xs text-[#5A6962] mt-1.5">

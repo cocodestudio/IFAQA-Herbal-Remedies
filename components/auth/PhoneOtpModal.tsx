@@ -1,19 +1,19 @@
 'use client';
 
 import React, { useState, useRef } from 'react';
-import { RecaptchaVerifier, signInWithPhoneNumber, ConfirmationResult } from 'firebase/auth';
+import { RecaptchaVerifier, ConfirmationResult } from 'firebase/auth';
 import { auth as firebaseAuth } from '@/lib/firebase';
-import { clearRecaptchaSlot, createFreshRecaptcha } from '@/lib/recaptcha';
+import { sendFirebasePhoneOtp } from '@/lib/phone-auth';
 import { Modal } from '@/components/ui/Modal';
 import { Button3D } from '@/components/ui/Button3D';
 import { useAuth } from '@/context/AuthContext';
-import { validateE164Phone } from '@/lib/formatters';
 import { Smartphone, ShieldCheck, KeyRound, ArrowRight } from 'lucide-react';
 
 export function PhoneOtpModal() {
   const { isPhoneModalOpen, closePhoneModal, signInWithTestAccount } = useAuth();
   const [step, setStep] = useState<'phone' | 'otp'>('phone');
-  const [phone, setPhone] = useState('+91 98765 43210');
+  const [phone, setPhone] = useState('');
+  const [sentPhone, setSentPhone] = useState('');
   const [otp, setOtp] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -21,69 +21,27 @@ export function PhoneOtpModal() {
   const confirmationRef = useRef<ConfirmationResult | null>(null);
   const recaptchaRef = useRef<RecaptchaVerifier | null>(null);
 
-  const cleanPhone = phone.trim().replace(/\s+/g, '');
-
   const handleSendOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-
-    if (!validateE164Phone(cleanPhone)) {
-      setError('Enter a valid mobile number (e.g. +91 98765 43210).');
-      return;
-    }
-
     setLoading(true);
-    if (firebaseAuth && process.env.NEXT_PUBLIC_MOCK_FALLBACK !== 'true') {
-      try {
-        const verifier = createFreshRecaptcha(
-          firebaseAuth,
-          'recaptcha-modal-container',
-          recaptchaRef
-        );
-        confirmationRef.current = await signInWithPhoneNumber(
-          firebaseAuth,
-          cleanPhone,
-          verifier
-        );
-        setLoading(false);
-        setStep('otp');
-        return;
-      } catch (err: any) {
-        clearRecaptchaSlot('recaptcha-modal-container', recaptchaRef);
-        setLoading(false);
-        const code = err?.code || '';
-        if (code === 'auth/invalid-phone-number') {
-          setError('Invalid phone number format. Include country code (e.g. +91).');
-        } else if (
-          code === 'auth/operation-not-allowed' ||
-          code === 'auth/billing-not-enabled'
-        ) {
-          const isLocalhost =
-            typeof window !== 'undefined' &&
-            (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-          if (isLocalhost) {
-            confirmationRef.current = null;
-            setLoading(false);
-            setStep('otp');
-            setError('Live SMS blocked on localhost. Enter Firebase test code (123456).');
-            return;
-          }
-          setError(
-            code === 'auth/billing-not-enabled'
-              ? 'Live SMS requires Firebase Blaze plan or configured test numbers in Firebase Console.'
-              : 'SMS for India (+91) blocked. Go to Firebase Console → Authentication → Settings → SMS region policy → Allow India (+91).'
-          );
-        } else {
-          setError(`${err?.message || 'Unable to send OTP via Firebase.'} (${code || 'error'})`);
-        }
-        return;
-      }
-    }
 
-    setTimeout(() => {
-      setLoading(false);
+    try {
+      const outcome = await sendFirebasePhoneOtp({
+        auth: firebaseAuth,
+        phoneInput: phone,
+        containerId: 'recaptcha-modal-container',
+        recaptchaRef,
+      });
+      confirmationRef.current = outcome.confirmationResult;
+      setSentPhone(outcome.e164Phone);
+      if (outcome.notice) setError(outcome.notice);
       setStep('otp');
-    }, 250);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to send verification code.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   const handleVerifyOtp = async (e: React.FormEvent) => {
@@ -113,7 +71,7 @@ export function PhoneOtpModal() {
     }
 
     if (cleanOtp === '123456') {
-      signInWithTestAccount(cleanPhone);
+      signInWithTestAccount(sentPhone || phone);
       setLoading(false);
       setStep('phone');
       setOtp('');
@@ -204,8 +162,8 @@ export function PhoneOtpModal() {
                   required
                 />
               </div>
-              <p className="text-xs text-[#5A6962] mt-1.5">
-                Sent to <span className="font-mono text-ifaqa-plum" dir="ltr">{cleanPhone}</span>
+              <p className="text-xs text-[#5A6962] mt-1.5 leading-relaxed">
+                Sent to <span className="font-mono text-ifaqa-plum" dir="ltr">{sentPhone || phone}</span>. SMS usually arrives within 30–60s (check Spam/Blocked messages on your phone if delayed).
               </p>
             </div>
 
