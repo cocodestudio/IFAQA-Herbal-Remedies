@@ -260,3 +260,20 @@ body::-webkit-scrollbar,
     animation: none;
   }
 }
+
+@media print {
+  header,
+  footer,
+  nav {
+    display: none !important;
+  }
+
+  html,
+  body {
+    background: #ffffff !important;
+  }
+
+  main {
+    min-height: auto !important;
+  }
+}

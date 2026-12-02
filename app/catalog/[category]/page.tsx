@@ -42,7 +42,7 @@ export default async function CategoryCatalogPage({
   const cleanSlug = decodeURIComponent(slug || '').toLowerCase().trim();
   const { category, remedies, categories, source } = await getServerCategoryBySlug(cleanSlug);
 
-  if (!category && source === 'firestore') {
+  if (!category && source !== 'empty') {
     notFound();
   }
 

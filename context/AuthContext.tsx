@@ -8,7 +8,15 @@ import {
   User as FirebaseUser,
 } from 'firebase/auth';
 import { doc, setDoc } from 'firebase/firestore';
-import { syncCustomerAccountFromDb, saveAccountProfile, getAccountProfile } from '@/lib/account-storage';
+import {
+  clearCustomerAccountLocalData,
+  getAccountProfile,
+  saveAccountProfile,
+  syncCustomerAccountFromDb,
+} from '@/lib/account-storage';
+
+const ALLOW_DEV_AUTH_MOCK =
+  process.env.NODE_ENV === 'development' && process.env.NEXT_PUBLIC_MOCK_FALLBACK === 'true';
 
 export interface CustomerAuthUser {
   uid: string;
@@ -35,16 +43,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [isPhoneModalOpen, setIsPhoneModalOpen] = useState(false);
 
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem('ifaqa_customer_auth');
-      if (stored) {
-        const parsed = JSON.parse(stored) as CustomerAuthUser;
-        setUser(parsed);
-        if (parsed?.uid) {
-          void syncCustomerAccountFromDb(parsed.uid);
+    if (ALLOW_DEV_AUTH_MOCK) {
+      try {
+        const stored = localStorage.getItem('ifaqa_customer_auth');
+        if (stored) {
+          const parsed = JSON.parse(stored) as CustomerAuthUser;
+          setUser(parsed);
+          if (parsed?.uid) {
+            void syncCustomerAccountFromDb(parsed.uid);
+          }
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
 
     if (firebaseAuth) {
       try {
@@ -89,6 +99,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 { merge: true }
               ).catch(() => {});
             }
+          } else if (!ALLOW_DEV_AUTH_MOCK) {
+            setUser(null);
+            try {
+              localStorage.removeItem('ifaqa_customer_auth');
+            } catch (_) {}
           }
         });
         return () => unsubscribe();
@@ -133,6 +148,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       return;
     }
 
+    if (!ALLOW_DEV_AUTH_MOCK) {
+      return;
+    }
+
     void finalizeSession(`cust_${cleanPhone.replace(/[^0-9]/g, '').slice(-8)}`);
   };
 
@@ -153,14 +172,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signOut = async () => {
+    const activeUid = user?.uid;
     if (firebaseAuth) {
       try {
         await fbSignOut(firebaseAuth);
       } catch (_) {}
     }
     setUser(null);
+    if (activeUid) {
+      clearCustomerAccountLocalData(activeUid);
+    }
     try {
       localStorage.removeItem('ifaqa_customer_auth');
+      localStorage.removeItem('ifaqa_customer_orders');
+      localStorage.removeItem('ifaqa_last_payu_txnid');
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith('ifaqa_pending_payu_')) {
+          localStorage.removeItem(key);
+        }
+      }
     } catch (_) {}
   };
 

@@ -2,7 +2,6 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
-import seedData from '@/lib/seed-data.json';
 import {
   getStorefrontData,
   getCachedStorefrontSnapshot,
@@ -30,27 +29,21 @@ export function HomeView({
   initialCategories,
   initialBanners,
 }: HomeViewProps) {
-  // Deterministic initial state so SSR HTML & client frame-0 match 100% (zero hydration mismatch)
-  const [remedies, setRemedies] = useState<HerbalRemedy[]>(
-    () => (initialRemedies && initialRemedies.length > 0 ? initialRemedies : (seedData.remedies as unknown as HerbalRemedy[]))
-  );
-  const [categories, setCategories] = useState<AilmentCategory[]>(
-    () => (initialCategories && initialCategories.length > 0 ? initialCategories : (seedData.categories as unknown as AilmentCategory[]))
-  );
-  const [banners, setBanners] = useState<PromotionalBanner[]>(
-    () => (initialBanners && initialBanners.length > 0 ? initialBanners : (seedData.banners as unknown as PromotionalBanner[]))
-  );
-  const [catalogReady, setCatalogReady] = useState(() => Boolean(initialRemedies && initialRemedies.length > 0));
+  // Deterministic initial state matching SSR live Firestore data cleanly (zero dummy seed fallback)
+  const [remedies, setRemedies] = useState<HerbalRemedy[]>(() => initialRemedies ?? []);
+  const [categories, setCategories] = useState<AilmentCategory[]>(() => initialCategories ?? []);
+  const [banners, setBanners] = useState<PromotionalBanner[]>(() => initialBanners ?? []);
+  const [catalogReady, setCatalogReady] = useState(() => initialRemedies !== undefined);
   const { t, getCategoryTitle } = useLanguage();
 
   useEffect(() => {
     let active = true;
 
     const warm = getCachedStorefrontSnapshot();
-    if (warm.fromCache && warm.remedies.length > 0) {
+    if (warm.fromCache) {
       setRemedies(warm.remedies);
-      if (warm.categories.length > 0) setCategories(warm.categories);
-      if (warm.banners) setBanners(warm.banners);
+      setCategories(warm.categories);
+      setBanners(warm.banners);
       setCatalogReady(true);
     }
 
@@ -58,11 +51,11 @@ export function HomeView({
       try {
         const fresh = await getStorefrontData();
         if (!active) return;
-        if (fresh.remedies && fresh.remedies.length > 0) setRemedies(fresh.remedies);
-        if (fresh.categories && fresh.categories.length > 0) setCategories(fresh.categories);
-        if (fresh.banners) setBanners(fresh.banners);
+        setRemedies(fresh.remedies || []);
+        setCategories(fresh.categories || []);
+        setBanners(fresh.banners || []);
       } catch (err) {
-        console.warn('Storefront sync notice (keeping cached/seed catalog):', err);
+        console.warn('Storefront sync notice:', err);
       } finally {
         if (active) setCatalogReady(true);
       }
@@ -79,9 +72,8 @@ export function HomeView({
   const safeBanners = Array.isArray(banners) ? banners : [];
 
   const activeRemedies = safeRemedies.filter((r) => r && r.isAvailable !== false);
-  const featuredRemedies = activeRemedies
-    .filter((r) => r.isFeatured || r.isBestSeller)
-    .slice(0, 8);
+  const featuredCandidates = activeRemedies.filter((r) => r.isFeatured || r.isBestSeller);
+  const featuredRemedies = (featuredCandidates.length > 0 ? featuredCandidates : activeRemedies).slice(0, 8);
   const activeAnnouncement = safeBanners.find(
     (b) => b && b.isActive && b.placement === 'announcement_bar'
   );
@@ -245,6 +237,13 @@ export function HomeView({
 
           {!catalogReady ? (
             <CategoryGridSkeleton count={6} />
+          ) : categoriesWithLiveCounts.length === 0 ? (
+            <div className="p-8 sm:p-10 rounded-2xl bg-white border border-ifaqa-plum/10 text-center space-y-2">
+              <p className="font-serif text-lg text-ifaqa-plum">Categories are being updated</p>
+              <p className="text-xs sm:text-sm text-[#5A6962]">
+                New botanical health categories added from our Saharanpur dispensary will appear here shortly.
+              </p>
+            </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5 auto-rows-fr ifaqa-content-appear">
               {categoriesWithLiveCounts.map((category) => {
@@ -363,6 +362,19 @@ export function HomeView({
 
           {!catalogReady ? (
             <RemedyGridSkeleton count={8} />
+          ) : featuredRemedies.length === 0 ? (
+            <div className="p-8 sm:p-10 rounded-2xl bg-white border border-ifaqa-plum/10 text-center space-y-3">
+              <p className="font-serif text-lg text-ifaqa-plum">Formulations coming soon</p>
+              <p className="text-xs sm:text-sm text-[#5A6962] max-w-md mx-auto">
+                Small-batch Unani & Ayurvedic remedies are currently being added to our live catalog.
+              </p>
+              <Link
+                href="/contact"
+                className="inline-flex items-center h-9 px-4 rounded-lg bg-ifaqa-plum text-ifaqa-linen text-xs font-medium hover:bg-ifaqa-blackberry transition-colors"
+              >
+                Contact dispensary
+              </Link>
+            </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 auto-rows-fr ifaqa-content-appear">
               {featuredRemedies.map((remedy) => (

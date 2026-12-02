@@ -3,7 +3,6 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
-import seedData from '@/lib/seed-data.json';
 import { getRemedyBySlug, getRemediesByCategory } from '@/lib/remedies-service';
 import { HerbalRemedy } from '@/lib/types';
 import { useCart } from '@/context/CartContext';
@@ -14,6 +13,7 @@ import { RemedyGallery } from '@/components/remedy/RemedyGallery';
 import { RemedyCard3D } from '@/components/catalog/RemedyCard3D';
 import { PDPSkeleton } from '@/components/ui/ShimmerSkeleton';
 import { formatPriceINR } from '@/lib/formatters';
+import { getRemedyDeliveryChargePKR } from '@/lib/orders-service';
 import { triggerNavigationProgress } from '@/lib/nav-progress';
 import {
   ProductReviewsSection,
@@ -52,29 +52,13 @@ export function RemedyDetailView({
   const params = useParams();
   const rawSlug = typeof params?.slug === 'string' ? params.slug.trim() : '';
 
-  const [remedy, setRemedy] = useState<HerbalRemedy | null>(() => {
-    if (initialRemedy) return initialRemedy;
-    if (!rawSlug) return null;
-    const clean = rawSlug.toLowerCase().trim();
-    return (seedData.remedies as unknown as HerbalRemedy[]).find(
-      r => r.slug === clean || r.id === clean
-    ) || null;
-  });
+  const [remedy, setRemedy] = useState<HerbalRemedy | null>(() => initialRemedy ?? null);
 
-  const [relatedRemedies, setRelatedRemedies] = useState<HerbalRemedy[]>(() => {
-    if (initialRelatedRemedies && initialRelatedRemedies.length > 0) return initialRelatedRemedies;
-    if (!rawSlug) return [];
-    const clean = rawSlug.toLowerCase().trim();
-    const matched = (seedData.remedies as unknown as HerbalRemedy[]).find(
-      r => r.slug === clean || r.id === clean
-    );
-    if (!matched) return [];
-    return (seedData.remedies as unknown as HerbalRemedy[])
-      .filter(r => r.categoryId === matched.categoryId && r.id !== matched.id)
-      .slice(0, 4);
-  });
+  const [relatedRemedies, setRelatedRemedies] = useState<HerbalRemedy[]>(
+    () => initialRelatedRemedies ?? []
+  );
 
-  const [loading, setLoading] = useState(() => !remedy);
+  const [loading, setLoading] = useState(() => !initialRemedy);
   const [selectedQuantity, setSelectedQuantity] = useState(1);
   const [activeTab, setActiveTab] = useState<'overview' | 'ingredients' | 'dosage' | 'faq'>('overview');
   const [addedToast, setAddedToast] = useState(false);
@@ -252,7 +236,14 @@ export function RemedyDetailView({
                 )}
               </div>
               <p className="text-xs text-[#5A6962] font-sans">
-                Inclusive of all taxes · Pan-India courier dispatch
+                Inclusive of all taxes ·{' '}
+                {getRemedyDeliveryChargePKR(remedy) === 0 ? (
+                  <span className="font-semibold text-[#165A45]">FREE Pan-India delivery</span>
+                ) : (
+                  <span className="font-medium text-ifaqa-plum">
+                    {formatPriceINR(getRemedyDeliveryChargePKR(remedy))} Pan-India delivery
+                  </span>
+                )}
               </p>
             </div>
 

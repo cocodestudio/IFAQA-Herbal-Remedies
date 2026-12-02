@@ -70,14 +70,20 @@ export function PhoneOtpModal() {
       }
     }
 
-    if (cleanOtp === '123456') {
+    const allowDevMock =
+      process.env.NODE_ENV === 'development' && process.env.NEXT_PUBLIC_MOCK_FALLBACK === 'true';
+    if (allowDevMock && cleanOtp === '123456') {
       signInWithTestAccount(sentPhone || phone);
       setLoading(false);
       setStep('phone');
       setOtp('');
     } else {
       setLoading(false);
-      setError('Invalid code.');
+      setError(
+        allowDevMock
+          ? 'Invalid code.'
+          : 'Verification session expired. Request a new SMS code.'
+      );
     }
   };
 

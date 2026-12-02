@@ -2,7 +2,6 @@
 
 import React, { useState, useEffect, useMemo, Suspense } from 'react';
 import { useSearchParams } from 'next/navigation';
-import seedData from '@/lib/seed-data.json';
 import { getRemedies, getCategories, filterRemedies } from '@/lib/remedies-service';
 import { HerbalRemedy, AilmentCategory } from '@/lib/types';
 import { RemedyCard3D } from '@/components/catalog/RemedyCard3D';
@@ -24,17 +23,8 @@ function CatalogContent({ initialRemedies, initialCategories }: CatalogViewProps
   const initialCategory = searchParams.get('category') || 'all';
   const urlSearch = searchParams.get('search') || searchParams.get('q') || '';
 
-  // Instant initial hydration from SSR or local seedData — avoids blocking on remote network fetches
-  const [remedies, setRemedies] = useState<HerbalRemedy[]>(() =>
-    initialRemedies && initialRemedies.length > 0
-      ? initialRemedies
-      : (seedData.remedies as unknown as HerbalRemedy[])
-  );
-  const [categories, setCategories] = useState<AilmentCategory[]>(() =>
-    initialCategories && initialCategories.length > 0
-      ? initialCategories
-      : (seedData.categories as unknown as AilmentCategory[])
-  );
+  const [remedies, setRemedies] = useState<HerbalRemedy[]>(() => initialRemedies ?? []);
+  const [categories, setCategories] = useState<AilmentCategory[]>(() => initialCategories ?? []);
   const [currentPage, setCurrentPage] = useState(1);
   const { t, getCategoryTitle } = useLanguage();
 
@@ -51,8 +41,8 @@ function CatalogContent({ initialRemedies, initialCategories }: CatalogViewProps
   useEffect(() => {
     async function refreshInBackground() {
       const [r, c] = await Promise.all([getRemedies(), getCategories()]);
-      if (r && r.length > 0) setRemedies(r);
-      if (c && c.length > 0) setCategories(c);
+      if (Array.isArray(r)) setRemedies(r);
+      if (Array.isArray(c)) setCategories(c);
     }
     refreshInBackground();
   }, []);

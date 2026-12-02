@@ -4,14 +4,35 @@ import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useCart } from '@/context/CartContext';
 import { useAuth } from '@/context/AuthContext';
-import { assembleCustomerOrder, placeCustomerOrder } from '@/lib/orders-service';
-import { PaymentMethod, ShippingAddress } from '@/lib/types';
+import {
+  getFirebaseAuthHeaders,
+  mirrorOrderToLocalCache,
+} from '@/lib/orders-service';
+import { CustomerOrder, PaymentMethod, ShippingAddress } from '@/lib/types';
 import { PaymentMethodSelector } from './PaymentMethodSelector';
 import { Button3D } from '@/components/ui/Button3D';
-import { validateE164Phone, validatePostalCode } from '@/lib/formatters';
+import { normalizePhoneToE164, validatePostalCode } from '@/lib/formatters';
 import { getSavedAddresses, getAccountProfile } from '@/lib/account-storage';
 import { triggerNavigationProgress } from '@/lib/nav-progress';
 import { Lock, AlertCircle, ShieldCheck, MapPin, User } from 'lucide-react';
+
+function submitPayuHostedForm(checkoutUrl: string, fields: Record<string, string>) {
+  const form = document.createElement('form');
+  form.method = 'POST';
+  form.action = checkoutUrl;
+  form.style.display = 'none';
+
+  for (const [name, value] of Object.entries(fields)) {
+    const input = document.createElement('input');
+    input.type = 'hidden';
+    input.name = name;
+    input.value = value ?? '';
+    form.appendChild(input);
+  }
+
+  document.body.appendChild(form);
+  form.submit();
+}
 
 export function CheckoutForm() {
   const router = useRouter();
@@ -71,9 +92,8 @@ export function CheckoutForm() {
       return;
     }
 
-    const cleanPhone = customerPhone.trim().replace(/\s+/g, '');
-    const formattedPhone = cleanPhone.startsWith('+') ? cleanPhone : `+91${cleanPhone.replace(/^0+/, '')}`;
-    if (!validateE164Phone(formattedPhone)) {
+    const formattedPhone = normalizePhoneToE164(customerPhone);
+    if (!formattedPhone) {
       setError('Enter a valid 10-digit mobile number (for example +91 98765 43210).');
       return;
     }
@@ -110,32 +130,87 @@ export function CheckoutForm() {
         country: country.trim() || 'India',
       };
 
-      const orderPayload = assembleCustomerOrder({
-        customer: {
-          uid: user?.uid || 'guest',
-          name: recipientName.trim(),
-          phone: formattedPhone,
-          email: customerEmail.trim() || undefined,
-        },
-        shippingAddress,
-        items: items.map(item => ({
-          remedyId: item.remedyId,
-          sku: item.sku,
-          name: item.name,
-          urduName: item.urduName,
-          unitPrice: activeCurrency === 'USD' ? item.unitPriceUSD : item.unitPrice,
-          quantity: item.quantity,
-          totalPrice: (activeCurrency === 'USD' ? item.unitPriceUSD : item.unitPrice) * item.quantity,
-          image: item.image,
-        })),
-        currency: activeCurrency,
-        paymentMethod,
-        discount: 0,
+      const headers = await getFirebaseAuthHeaders();
+
+      // Online payment: process exclusively through backend PayU SHA-512 endpoint
+      if (paymentMethod !== 'cash_on_delivery') {
+        const initRes = await fetch('/api/payments/payu/initiate', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            customer: {
+              name: recipientName.trim(),
+              phone: formattedPhone,
+              email: customerEmail.trim() || undefined,
+            },
+            shippingAddress,
+            items: items.map((item) => ({
+              remedyId: item.remedyId,
+              quantity: item.quantity,
+            })),
+            currency: activeCurrency,
+          }),
+        });
+
+        const initData = (await initRes.json()) as {
+          checkoutUrl?: string;
+          fields?: Record<string, string>;
+          orderDraft?: unknown;
+          error?: string;
+        };
+
+        if (!initRes.ok || !initData.checkoutUrl || !initData.fields) {
+          throw new Error(initData.error || 'Unable to start online payment.');
+        }
+
+        try {
+          localStorage.setItem(
+            `ifaqa_pending_payu_${initData.fields.txnid}`,
+            JSON.stringify(initData.orderDraft)
+          );
+          localStorage.setItem('ifaqa_last_payu_txnid', initData.fields.txnid);
+        } catch {
+          // Ignore storage quota issues
+        }
+
+        // Redirect smoothly to PayU Hosted Checkout (cart clears only after verified success)
+        submitPayuHostedForm(initData.checkoutUrl, initData.fields);
+        return;
+      }
+
+      // Cash on Delivery: create via authoritative server pricing endpoint
+      const codRes = await fetch('/api/orders/create', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          customer: {
+            name: recipientName.trim(),
+            phone: formattedPhone,
+            email: customerEmail.trim() || undefined,
+          },
+          shippingAddress,
+          items: items.map((item) => ({
+            remedyId: item.remedyId,
+            quantity: item.quantity,
+          })),
+          currency: activeCurrency,
+        }),
       });
 
-      const res = await placeCustomerOrder(orderPayload);
+      const codData = (await codRes.json()) as {
+        orderId?: string;
+        orderNumber?: string;
+        order?: CustomerOrder;
+        error?: string;
+      };
+
+      if (!codRes.ok || !codData.orderId || !codData.orderNumber || !codData.order) {
+        throw new Error(codData.error || 'Unable to place your order. Please try again.');
+      }
+
+      mirrorOrderToLocalCache(codData.order);
       clearCart();
-      const targetUrl = `/order-confirmation?orderNumber=${res.orderNumber}&orderId=${res.orderId}`;
+      const targetUrl = `/order-confirmation?status=success&paymentMethod=cash_on_delivery&orderNumber=${codData.orderNumber}&orderId=${codData.orderId}`;
       triggerNavigationProgress(targetUrl);
       router.push(targetUrl);
     } catch (err: any) {
@@ -306,7 +381,15 @@ export function CheckoutForm() {
           className="w-full"
         >
           <Lock className="w-4 h-4 me-2" strokeWidth={1.5} />
-          <span>{loading ? 'Processing order' : 'Confirm and place order'}</span>
+          <span>
+            {loading
+              ? paymentMethod === 'cash_on_delivery'
+                ? 'Placing COD order...'
+                : 'Connecting securely to PayU...'
+              : paymentMethod === 'cash_on_delivery'
+                ? 'Confirm COD order'
+                : 'Continue to pay securely'}
+          </span>
         </Button3D>
 
         <p className="text-xs text-center text-[#5A6962] flex items-center justify-center gap-1.5">

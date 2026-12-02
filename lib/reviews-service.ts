@@ -228,7 +228,7 @@ export async function submitProductReview(input: {
       effectiveCustomerId,
       input.customerPhone
     ),
-    approved: true,
+    approved: false,
     createdAt: new Date().toISOString(),
   };
 
@@ -236,12 +236,7 @@ export async function submitProductReview(input: {
     try {
       await setDoc(doc(db, 'reviews', newReview.id), newReview);
     } catch (err) {
-      // Fallback gracefully to approved: false if strict rules require moderation before publish
-      try {
-        await setDoc(doc(db, 'reviews', newReview.id), { ...newReview, approved: false });
-      } catch (err2) {
-        console.warn('Firestore review write notice:', err, err2);
-      }
+      console.warn('Firestore review write notice:', err);
     }
   }
 
@@ -254,16 +249,21 @@ export async function updateProductReview(
   updates: { rating: number; title: string; comment: string }
 ): Promise<ProductReviewRecord | null> {
   const existing = readLocalReviews();
+  const nextRating = Math.min(5, Math.max(1, Math.round(updates.rating)));
+  const nextTitle = updates.title.trim();
+  const nextComment = updates.comment.trim();
   let updatedRecord: ProductReviewRecord | null = null;
   const next = existing.map((item) => {
     if (item.id === reviewId) {
-      updatedRecord = {
+      const record: ProductReviewRecord = {
         ...item,
-        rating: Math.min(5, Math.max(1, Math.round(updates.rating))),
-        title: updates.title.trim(),
-        comment: updates.comment.trim(),
+        rating: nextRating,
+        title: nextTitle,
+        comment: nextComment,
+        approved: false,
       };
-      return updatedRecord;
+      updatedRecord = record;
+      return record;
     }
     return item;
   });
@@ -271,7 +271,16 @@ export async function updateProductReview(
 
   if (updatedRecord && db && process.env.NEXT_PUBLIC_MOCK_FALLBACK !== 'true') {
     try {
-      await setDoc(doc(db, 'reviews', reviewId), updatedRecord, { merge: true });
+      await setDoc(
+        doc(db, 'reviews', reviewId),
+        {
+          rating: nextRating,
+          title: nextTitle,
+          comment: nextComment,
+          approved: false,
+        },
+        { merge: true }
+      );
     } catch (err) {
       console.warn('Firestore review update notice:', err);
     }

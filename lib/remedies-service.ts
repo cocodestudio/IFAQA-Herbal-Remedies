@@ -1,6 +1,5 @@
 import { collection, getDocs } from 'firebase/firestore';
 import { db, firebaseConfig } from './firebase';
-import seedData from './seed-data.json';
 import { HerbalRemedy, AilmentCategory, PromotionalBanner } from './types';
 
 export const isFallbackMode = (): boolean => {
@@ -12,10 +11,11 @@ export const isFallbackMode = (): boolean => {
   return false;
 };
 
-const STORAGE_KEY = 'ifaqa_storefront_swr_v2';
-const MEMORY_FRESH_TTL_MS = 120_000; // 2 minutes fresh in RAM
-const SWR_STALE_TTL_MS = 60_000; // Background revalidate after 60s
-const MAX_PERSISTED_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours max localStorage lifetime
+const LEGACY_STORAGE_KEY = 'ifaqa_storefront_swr_v2';
+const STORAGE_KEY = 'ifaqa_storefront_live_v3';
+const MEMORY_FRESH_TTL_MS = 120_000;
+const SWR_STALE_TTL_MS = 60_000;
+const MAX_PERSISTED_AGE_MS = 24 * 60 * 60 * 1000;
 
 export interface StorefrontSnapshot {
   remedies: HerbalRemedy[];
@@ -39,15 +39,11 @@ let inflightRemedies: Promise<HerbalRemedy[]> | null = null;
 let inflightCategories: Promise<AilmentCategory[]> | null = null;
 let inflightBanners: Promise<PromotionalBanner[]> | null = null;
 
-function getSeedSnapshot(): StorefrontSnapshot {
+function getEmptySnapshot(): StorefrontSnapshot {
   return {
-    remedies: seedData.remedies as unknown as HerbalRemedy[],
-    categories: [...(seedData.categories as unknown as AilmentCategory[])]
-      .filter((c) => c.isActive !== false)
-      .sort((a, b) => a.displayOrder - b.displayOrder),
-    banners: [...(seedData.banners as unknown as PromotionalBanner[])]
-      .filter((b) => b.isActive)
-      .sort((a, b) => a.priorityOrder - b.priorityOrder),
+    remedies: [],
+    categories: [],
+    banners: [],
     savedAt: 0,
     fromCache: false,
   };
@@ -63,6 +59,7 @@ function persistSnapshot(snapshot: Omit<StorefrontSnapshot, 'fromCache'>): void 
 
   if (typeof window === 'undefined') return;
   try {
+    window.localStorage.removeItem(LEGACY_STORAGE_KEY);
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
   } catch {
     // Ignore storage quota / private mode errors
@@ -72,6 +69,7 @@ function persistSnapshot(snapshot: Omit<StorefrontSnapshot, 'fromCache'>): void 
 function readPersistedSnapshot(): StorefrontSnapshot | null {
   if (typeof window === 'undefined') return null;
   try {
+    window.localStorage.removeItem(LEGACY_STORAGE_KEY);
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StorefrontSnapshot>;
@@ -79,8 +77,7 @@ function readPersistedSnapshot(): StorefrontSnapshot | null {
       !parsed ||
       !Array.isArray(parsed.remedies) ||
       !Array.isArray(parsed.categories) ||
-      !Array.isArray(parsed.banners) ||
-      parsed.remedies.length === 0
+      !Array.isArray(parsed.banners)
     ) {
       return null;
     }
@@ -99,23 +96,11 @@ function readPersistedSnapshot(): StorefrontSnapshot | null {
 }
 
 export function hasWarmMemoryCache(): boolean {
-  return Boolean(
-    cachedRemedies &&
-      cachedRemedies.length > 0 &&
-      cachedCategories &&
-      cachedCategories.length > 0 &&
-      cachedBanners
-  );
+  return Boolean(cachedRemedies && cachedCategories && cachedBanners);
 }
 
 export function getCachedStorefrontSnapshot(): StorefrontSnapshot {
-  if (
-    cachedRemedies &&
-    cachedRemedies.length > 0 &&
-    cachedCategories &&
-    cachedCategories.length > 0 &&
-    cachedBanners
-  ) {
+  if (cachedRemedies && cachedCategories && cachedBanners) {
     return {
       remedies: cachedRemedies,
       categories: cachedCategories,
@@ -136,7 +121,7 @@ export function getCachedStorefrontSnapshot(): StorefrontSnapshot {
     return stored;
   }
 
-  return getSeedSnapshot();
+  return getEmptySnapshot();
 }
 
 export function invalidateStorefrontCache(): void {
@@ -148,6 +133,7 @@ export function invalidateStorefrontCache(): void {
   bannersTimestamp = 0;
   if (typeof window !== 'undefined') {
     try {
+      window.localStorage.removeItem(LEGACY_STORAGE_KEY);
       window.localStorage.removeItem(STORAGE_KEY);
     } catch {
       // Ignore
@@ -168,13 +154,13 @@ async function fetchEdgeStorefront(forceRefresh = false): Promise<StorefrontSnap
       });
       if (!res.ok) return null;
       const data = await res.json();
-      if (!data || !Array.isArray(data.remedies) || data.remedies.length === 0) {
+      if (!data || !Array.isArray(data.remedies)) {
         return null;
       }
       const snapshot: Omit<StorefrontSnapshot, 'fromCache'> = {
         remedies: data.remedies,
-        categories: Array.isArray(data.categories) ? data.categories : getSeedSnapshot().categories,
-        banners: Array.isArray(data.banners) ? data.banners : getSeedSnapshot().banners,
+        categories: Array.isArray(data.categories) ? data.categories : [],
+        banners: Array.isArray(data.banners) ? data.banners : [],
         savedAt: Date.now(),
       };
       persistSnapshot(snapshot);
@@ -191,8 +177,7 @@ async function fetchEdgeStorefront(forceRefresh = false): Promise<StorefrontSnap
 }
 
 /**
- * Single deduplicated loader for Homepage & Header — serves instant L1 RAM / L2 localStorage SWR
- * when available and revalidates from Redis / Cloudflare Edge / Firestore in background.
+ * Single deduplicated live storefront loader backed by Redis / Edge / Firestore.
  */
 export async function getStorefrontData(forceRefresh = false): Promise<StorefrontSnapshot> {
   const now = Date.now();
@@ -205,7 +190,6 @@ export async function getStorefrontData(forceRefresh = false): Promise<Storefron
   const edge = await fetchEdgeStorefront(forceRefresh);
   if (edge) return edge;
 
-  // Fallback to direct Firestore client SDK calls
   const [remedies, categories, banners] = await Promise.all([
     getRemedies(forceRefresh),
     getCategories(forceRefresh),
@@ -223,18 +207,13 @@ export async function getStorefrontData(forceRefresh = false): Promise<Storefron
 
 export async function getRemedies(forceRefresh = false): Promise<HerbalRemedy[]> {
   const now = Date.now();
-  if (
-    !forceRefresh &&
-    cachedRemedies &&
-    cachedRemedies.length > 0 &&
-    now - remediesTimestamp < MEMORY_FRESH_TTL_MS
-  ) {
+  if (!forceRefresh && cachedRemedies !== null && now - remediesTimestamp < MEMORY_FRESH_TTL_MS) {
     return cachedRemedies;
   }
 
   if (!forceRefresh) {
     const persisted = readPersistedSnapshot();
-    if (persisted && persisted.remedies.length > 0 && now - persisted.savedAt < SWR_STALE_TTL_MS) {
+    if (persisted && now - persisted.savedAt < SWR_STALE_TTL_MS) {
       cachedRemedies = persisted.remedies;
       remediesTimestamp = persisted.savedAt;
       return cachedRemedies;
@@ -245,28 +224,26 @@ export async function getRemedies(forceRefresh = false): Promise<HerbalRemedy[]>
 
   const job = (async (): Promise<HerbalRemedy[]> => {
     const edge = await fetchEdgeStorefront(forceRefresh);
-    if (edge && edge.remedies.length > 0) return edge.remedies;
+    if (edge) return edge.remedies;
 
     if (!isFallbackMode() && db) {
       try {
         const snap = await getDocs(collection(db, 'remedies'));
-        if (!snap.empty) {
-          const list = snap.docs.map((d) => ({ ...d.data(), id: d.id } as HerbalRemedy));
-          list.sort((a, b) => {
-            const tA = new Date(a.updatedAt || a.createdAt || 0).getTime();
-            const tB = new Date(b.updatedAt || b.createdAt || 0).getTime();
-            return tB - tA;
-          });
-          cachedRemedies = list;
-          remediesTimestamp = Date.now();
-          return cachedRemedies;
-        }
+        const list = snap.docs.map((d) => ({ ...d.data(), id: d.id } as HerbalRemedy));
+        list.sort((a, b) => {
+          const tA = new Date(a.updatedAt || a.createdAt || 0).getTime();
+          const tB = new Date(b.updatedAt || b.createdAt || 0).getTime();
+          return tB - tA;
+        });
+        cachedRemedies = list;
+        remediesTimestamp = Date.now();
+        return cachedRemedies;
       } catch (e) {
-        console.warn('Firestore remedies fetch failed, using cached/seed fallback:', e);
+        console.warn('Firestore remedies fetch failed:', e);
       }
     }
 
-    const fallback = readPersistedSnapshot()?.remedies || (seedData.remedies as unknown as HerbalRemedy[]);
+    const fallback = readPersistedSnapshot()?.remedies || [];
     cachedRemedies = fallback;
     remediesTimestamp = Date.now();
     return cachedRemedies;
@@ -283,15 +260,10 @@ export async function getRemedyBySlug(slug: string): Promise<HerbalRemedy | null
   if (!cleanSlug) return null;
 
   const all = await getRemedies();
-  const liveMatch = all.find(
-    (r) => (r.slug || '').toLowerCase() === cleanSlug || r.id.toLowerCase() === cleanSlug
+  return (
+    all.find((r) => (r.slug || '').toLowerCase() === cleanSlug || r.id.toLowerCase() === cleanSlug) ||
+    null
   );
-  if (liveMatch) return liveMatch;
-
-  const quick = (seedData.remedies as unknown as HerbalRemedy[]).find(
-    (r) => (r.slug || '').toLowerCase() === cleanSlug || r.id.toLowerCase() === cleanSlug
-  );
-  return quick || null;
 }
 
 export async function getRemediesByCategory(categoryId: string): Promise<HerbalRemedy[]> {
@@ -303,18 +275,13 @@ export async function getRemediesByCategory(categoryId: string): Promise<HerbalR
 
 export async function getCategories(forceRefresh = false): Promise<AilmentCategory[]> {
   const now = Date.now();
-  if (
-    !forceRefresh &&
-    cachedCategories &&
-    cachedCategories.length > 0 &&
-    now - categoriesTimestamp < MEMORY_FRESH_TTL_MS
-  ) {
+  if (!forceRefresh && cachedCategories !== null && now - categoriesTimestamp < MEMORY_FRESH_TTL_MS) {
     return cachedCategories;
   }
 
   if (!forceRefresh) {
     const persisted = readPersistedSnapshot();
-    if (persisted && persisted.categories.length > 0 && now - persisted.savedAt < SWR_STALE_TTL_MS) {
+    if (persisted && now - persisted.savedAt < SWR_STALE_TTL_MS) {
       cachedCategories = persisted.categories;
       categoriesTimestamp = persisted.savedAt;
       return cachedCategories;
@@ -325,29 +292,26 @@ export async function getCategories(forceRefresh = false): Promise<AilmentCatego
 
   const job = (async (): Promise<AilmentCategory[]> => {
     const edge = await fetchEdgeStorefront(forceRefresh);
-    if (edge && edge.categories.length > 0) return edge.categories;
+    if (edge) return edge.categories;
 
     if (!isFallbackMode() && db) {
       try {
         const snap = await getDocs(collection(db, 'ailments'));
-        if (!snap.empty) {
-          const categories = snap.docs
-            .map((d) => ({ ...d.data(), id: d.id } as AilmentCategory))
-            .filter((c) => c && c.name && c.isActive !== false);
-          if (categories.length > 0) {
-            cachedCategories = categories.sort((a, b) => a.displayOrder - b.displayOrder);
-            categoriesTimestamp = Date.now();
-            return cachedCategories;
-          }
-        }
+        const categories = snap.docs
+          .map((d) => ({ ...d.data(), id: d.id } as AilmentCategory))
+          .filter((c) => c && c.name && c.isActive !== false)
+          .sort((a, b) => (a.displayOrder ?? 99) - (b.displayOrder ?? 99));
+        cachedCategories = categories;
+        categoriesTimestamp = Date.now();
+        return cachedCategories;
       } catch (e) {
-        console.warn('Firestore categories fetch failed, using cached/seed fallback:', e);
+        console.warn('Firestore categories fetch failed:', e);
       }
     }
-    const categories = readPersistedSnapshot()?.categories || (seedData.categories as unknown as AilmentCategory[]);
+    const categories = readPersistedSnapshot()?.categories || [];
     cachedCategories = [...categories]
       .filter((c) => c.isActive !== false)
-      .sort((a, b) => a.displayOrder - b.displayOrder);
+      .sort((a, b) => (a.displayOrder ?? 99) - (b.displayOrder ?? 99));
     categoriesTimestamp = Date.now();
     return cachedCategories;
   })().finally(() => {
@@ -366,12 +330,7 @@ export async function getCategoryBySlug(slug: string): Promise<AilmentCategory |
 
 export async function getBanners(forceRefresh = false): Promise<PromotionalBanner[]> {
   const now = Date.now();
-  if (
-    !forceRefresh &&
-    cachedBanners &&
-    cachedBanners.length > 0 &&
-    now - bannersTimestamp < MEMORY_FRESH_TTL_MS
-  ) {
+  if (!forceRefresh && cachedBanners !== null && now - bannersTimestamp < MEMORY_FRESH_TTL_MS) {
     return cachedBanners;
   }
 
@@ -388,27 +347,26 @@ export async function getBanners(forceRefresh = false): Promise<PromotionalBanne
 
   const job = (async (): Promise<PromotionalBanner[]> => {
     const edge = await fetchEdgeStorefront(forceRefresh);
-    if (edge && edge.banners) return edge.banners;
+    if (edge) return edge.banners;
 
     if (!isFallbackMode() && db) {
       try {
         const snap = await getDocs(collection(db, 'banners'));
-        if (!snap.empty) {
-          const banners = snap.docs.map((d) => ({ ...d.data(), id: d.id } as PromotionalBanner));
-          cachedBanners = banners
-            .filter((b) => b.isActive)
-            .sort((a, b) => a.priorityOrder - b.priorityOrder);
-          bannersTimestamp = Date.now();
-          return cachedBanners;
-        }
+        const banners = snap.docs
+          .map((d) => ({ ...d.data(), id: d.id } as PromotionalBanner))
+          .filter((b) => b.isActive)
+          .sort((a, b) => (a.priorityOrder ?? 99) - (b.priorityOrder ?? 99));
+        cachedBanners = banners;
+        bannersTimestamp = Date.now();
+        return cachedBanners;
       } catch (e) {
-        console.warn('Firestore banners fetch failed, using cached/seed fallback:', e);
+        console.warn('Firestore banners fetch failed:', e);
       }
     }
-    const banners = readPersistedSnapshot()?.banners || (seedData.banners as unknown as PromotionalBanner[]);
+    const banners = readPersistedSnapshot()?.banners || [];
     cachedBanners = [...banners]
       .filter((b) => b.isActive)
-      .sort((a, b) => a.priorityOrder - b.priorityOrder);
+      .sort((a, b) => (a.priorityOrder ?? 99) - (b.priorityOrder ?? 99));
     bannersTimestamp = Date.now();
     return cachedBanners;
   })().finally(() => {

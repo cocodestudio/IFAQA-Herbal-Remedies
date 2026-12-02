@@ -20,10 +20,10 @@ export function PaymentMethodSelector({ selected, onChange }: PaymentMethodSelec
   }> = [
     {
       id: 'credit_card',
-      title: 'Online payment (UPI, cards, net banking)',
-      description: 'Pay securely via UPI, debit or credit cards, or net banking.',
+      title: 'Online payment via PayU (UPI, cards, net banking)',
+      description: 'Instant redirect to PayU encrypted gateway — supports Google Pay, PhonePe, Paytm UPI, cards & net banking.',
       icon: <CreditCard className="w-4 h-4 text-ifaqa-plum" strokeWidth={1.5} />,
-      badge: 'Recommended',
+      badge: 'Instant confirmation',
     },
     {
       id: 'cash_on_delivery',

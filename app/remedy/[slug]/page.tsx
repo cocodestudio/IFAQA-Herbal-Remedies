@@ -43,7 +43,7 @@ export default async function RemedyDetailPage({
   const cleanSlug = decodeURIComponent(slug || '').toLowerCase().trim();
   const { remedy, relatedRemedies, source } = await getServerRemedyBySlug(cleanSlug);
 
-  if (!remedy && source === 'firestore') {
+  if (!remedy && source !== 'empty') {
     notFound();
   }
 

@@ -14,6 +14,9 @@ export interface SendOtpOutcome {
  * Normalizes the customer mobile input to strict E.164 (+91...) and dispatches
  * a Firebase Phone Auth OTP via invisible reCAPTCHA without silently masking errors.
  */
+const ALLOW_DEV_AUTH_MOCK =
+  process.env.NODE_ENV === 'development' && process.env.NEXT_PUBLIC_MOCK_FALLBACK === 'true';
+
 export async function sendFirebasePhoneOtp({
   auth,
   phoneInput,
@@ -30,7 +33,7 @@ export async function sendFirebasePhoneOtp({
     throw new Error('Enter a valid 10-digit Indian mobile number (e.g. +91 98765 43210).');
   }
 
-  if (process.env.NEXT_PUBLIC_MOCK_FALLBACK === 'true') {
+  if (ALLOW_DEV_AUTH_MOCK) {
     return { mode: 'mock', e164Phone, confirmationResult: null };
   }
 
@@ -50,6 +53,7 @@ export async function sendFirebasePhoneOtp({
 
     if (code === 'auth/operation-not-allowed' || code === 'auth/billing-not-enabled') {
       const isLocalhost =
+        process.env.NODE_ENV === 'development' &&
         typeof window !== 'undefined' &&
         (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
       if (isLocalhost) {

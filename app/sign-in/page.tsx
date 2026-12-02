@@ -156,11 +156,16 @@ export default function SignInPage() {
       }
     }
 
-    // Mock path: confirmationRef is null (localhost fallback or MOCK_FALLBACK mode)
-    const isLocalhost =
-      typeof window !== 'undefined' &&
-      (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
-    if (isLocalhost && fullCode !== '123456') {
+    // Mock path only allowed in explicit local development fallback mode
+    const allowDevMock =
+      process.env.NODE_ENV === 'development' && process.env.NEXT_PUBLIC_MOCK_FALLBACK === 'true';
+    if (!allowDevMock) {
+      setLoading(false);
+      setError('OTP verification session expired. Please request a fresh SMS code.');
+      return;
+    }
+
+    if (fullCode !== '123456') {
       setLoading(false);
       setError('Enter your Firebase test code (123456) to sign in.');
       return;
@@ -176,6 +181,13 @@ export default function SignInPage() {
   };
 
   const handleDemoSignIn = () => {
+    if (
+      process.env.NODE_ENV !== 'development' ||
+      process.env.NEXT_PUBLIC_MOCK_FALLBACK !== 'true'
+    ) {
+      setError('Test account sign-in is disabled in production.');
+      return;
+    }
     setLoading(true);
     setTimeout(() => {
       setLoading(false);
@@ -356,16 +368,19 @@ export default function SignInPage() {
                       {!loading && <ArrowRight className="w-4 h-4 ms-2" strokeWidth={1.5} />}
                     </Button3D>
 
-                    <div className="pt-2 text-center">
-                      <button
-                        type="button"
-                        onClick={handleDemoSignIn}
-                        disabled={loading}
-                        className="text-xs font-sans text-[#5A6962] hover:text-ifaqa-plum underline transition-colors"
-                      >
-                        {content.demoBtn}
-                      </button>
-                    </div>
+                    {process.env.NODE_ENV === 'development' &&
+                      process.env.NEXT_PUBLIC_MOCK_FALLBACK === 'true' && (
+                        <div className="pt-2 text-center">
+                          <button
+                            type="button"
+                            onClick={handleDemoSignIn}
+                            disabled={loading}
+                            className="text-xs font-sans text-[#5A6962] hover:text-ifaqa-plum underline transition-colors"
+                          >
+                            {content.demoBtn}
+                          </button>
+                        </div>
+                      )}
                   </form>
                 ) : (
                   <form onSubmit={handleVerifyOtp} className="space-y-5">
@@ -433,15 +448,18 @@ export default function SignInPage() {
                       {!loading && <ArrowRight className="w-4 h-4 ms-2" strokeWidth={1.5} />}
                     </Button3D>
 
-                    <div className="pt-1 text-center">
-                      <button
-                        type="button"
-                        onClick={handleDemoSignIn}
-                        className="text-xs text-[#5A6962] hover:text-ifaqa-plum underline"
-                      >
-                        {content.bypassDemo}
-                      </button>
-                    </div>
+                    {process.env.NODE_ENV === 'development' &&
+                      process.env.NEXT_PUBLIC_MOCK_FALLBACK === 'true' && (
+                        <div className="pt-1 text-center">
+                          <button
+                            type="button"
+                            onClick={handleDemoSignIn}
+                            className="text-xs text-[#5A6962] hover:text-ifaqa-plum underline"
+                          >
+                            {content.bypassDemo}
+                          </button>
+                        </div>
+                      )}
                   </form>
                 )}
               </div>

@@ -1,0 +1,220 @@
+import { NextRequest, NextResponse } from 'next/server';
+import {
+  getPayuConfig,
+  PayuCallbackPayload,
+  signPayuReceiptToken,
+  verifyPayuReverseHash,
+  verifyPayuTransactionServerToServer,
+} from '@/lib/payu';
+import {
+  getFirestoreOrderAdmin,
+  isServiceAccountConfigured,
+  upsertFirestoreOrderAdmin,
+} from '@/lib/firestore-admin-rest';
+import { resolveSafePublicOrigin } from '@/lib/server-order-utils';
+
+export async function POST(request: NextRequest) {
+  const origin = resolveSafePublicOrigin(request);
+  const payuConfig = getPayuConfig();
+
+  if (!payuConfig) {
+    return NextResponse.redirect(
+      new URL(
+        `/order-confirmation?status=failed&reason=${encodeURIComponent(
+          'Payment gateway configuration missing on server.'
+        )}`,
+        origin
+      ),
+      303
+    );
+  }
+
+  try {
+    const formData = await request.formData();
+    const getField = (name: string) => String(formData.get(name) ?? '').trim();
+
+    const payload: PayuCallbackPayload = {
+      status: getField('status').toLowerCase(),
+      key: getField('key'),
+      txnid: getField('txnid'),
+      amount: getField('amount'),
+      productinfo: getField('productinfo'),
+      firstname: getField('firstname'),
+      email: getField('email'),
+      phone: getField('phone'),
+      mihpayid: getField('mihpayid'),
+      mode: getField('mode'),
+      bank_ref_num: getField('bank_ref_num'),
+      error: getField('error'),
+      error_Message: getField('error_Message'),
+      additionalCharges: getField('additionalCharges'),
+      udf1: getField('udf1'),
+      udf2: getField('udf2'),
+      udf3: getField('udf3'),
+      udf4: getField('udf4'),
+      udf5: getField('udf5'),
+      hash: getField('hash'),
+    };
+
+    const orderId = payload.udf1 || '';
+    const orderNumber = payload.udf2 || '';
+
+    // 1. Fetch authoritative persisted order when Service Account is configured
+    const serviceAccountReady = isServiceAccountConfigured();
+    const existingOrder =
+      serviceAccountReady && orderId ? await getFirestoreOrderAdmin(orderId) : null;
+
+    if (serviceAccountReady && orderId && existingOrder) {
+      const storedTxnId = String(existingOrder.payuTxnId || '');
+      if (!storedTxnId || storedTxnId !== payload.txnid) {
+        const mismatchUrl = new URL('/order-confirmation', origin);
+        mismatchUrl.searchParams.set('status', 'failed');
+        mismatchUrl.searchParams.set('paymentMethod', 'credit_card');
+        mismatchUrl.searchParams.set('orderId', orderId);
+        if (orderNumber) mismatchUrl.searchParams.set('orderNumber', orderNumber);
+        mismatchUrl.searchParams.set('reason', 'Transaction ID mismatch with order record.');
+        return NextResponse.redirect(mismatchUrl, 303);
+      }
+    }
+
+    // 2. Verify PayU Reverse SHA-512 Cryptographic Signature
+    const hashValid = await verifyPayuReverseHash(payload, payuConfig);
+    if (!hashValid) {
+      if (serviceAccountReady && existingOrder && existingOrder.paymentStatus !== 'verified') {
+        await upsertFirestoreOrderAdmin(
+          orderId,
+          {
+            paymentStatus: 'failed',
+            paymentFailureReason: 'Security hash verification failed.',
+            updatedAt: new Date().toISOString(),
+          },
+          true
+        );
+      }
+      const failUrl = new URL('/order-confirmation', origin);
+      failUrl.searchParams.set('status', 'failed');
+      failUrl.searchParams.set('paymentMethod', 'credit_card');
+      if (orderId) failUrl.searchParams.set('orderId', orderId);
+      if (orderNumber) failUrl.searchParams.set('orderNumber', orderNumber);
+      if (payload.txnid) failUrl.searchParams.set('txnid', payload.txnid);
+      failUrl.searchParams.set(
+        'reason',
+        'Payment verification signature mismatch. If money was debited, it will be refunded automatically.'
+      );
+      return NextResponse.redirect(failUrl, 303);
+    }
+
+    const expectedAmount = existingOrder
+      ? Number(existingOrder.totalAmount || 0)
+      : Number(payload.udf4 || 0);
+
+    // 3. If gateway says success, confirm via Server-to-Server verify_payment API
+    let finalSuccess = payload.status === 'success';
+    let verifiedMihpayid = payload.mihpayid || '';
+    let verifiedMode = payload.mode || '';
+    let verifiedBankRef = payload.bank_ref_num || '';
+    let failureReason =
+      payload.error_Message ||
+      (payload.status === 'cancel' || payload.status === 'usercancelled'
+        ? 'You cancelled the payment on the PayU checkout page.'
+        : 'Payment could not be completed by your bank or UPI app.');
+
+    if (finalSuccess) {
+      const s2s = await verifyPayuTransactionServerToServer(payload.txnid, payuConfig);
+      const s2sAmount = Number(s2s.amount);
+      const amountMatches =
+        Number.isFinite(s2sAmount) &&
+        s2sAmount > 0 &&
+        Number.isFinite(expectedAmount) &&
+        expectedAmount > 0 &&
+        Math.abs(s2sAmount - expectedAmount) <= 0.05;
+
+      if (!s2s.verified || !amountMatches) {
+        finalSuccess = false;
+        failureReason =
+          s2s.errorMessage ||
+          (!amountMatches
+            ? 'Payment amount mismatch detected during server verification.'
+            : 'Transaction could not be confirmed with PayU server.');
+      } else {
+        verifiedMihpayid = s2s.mihpayid || verifiedMihpayid;
+        verifiedMode = s2s.mode || verifiedMode;
+        verifiedBankRef = s2s.bankRefNum || verifiedBankRef;
+      }
+    }
+
+    const finalStatus: 'success' | 'failed' = finalSuccess ? 'success' : 'failed';
+    const nowIso = new Date().toISOString();
+
+    if (serviceAccountReady && existingOrder && existingOrder.paymentStatus !== 'verified') {
+      await upsertFirestoreOrderAdmin(
+        orderId,
+        finalSuccess
+          ? {
+              paymentStatus: 'verified',
+              orderStatus: 'placed',
+              payuTxnId: payload.txnid,
+              payuMihpayid: verifiedMihpayid,
+              payuMode: verifiedMode,
+              bankRefNum: verifiedBankRef,
+              paidAt: nowIso,
+              updatedAt: nowIso,
+            }
+          : {
+              paymentStatus: 'failed',
+              payuTxnId: payload.txnid,
+              payuMihpayid: verifiedMihpayid,
+              paymentFailureReason: failureReason,
+              updatedAt: nowIso,
+            },
+        true
+      );
+    }
+
+    const receiptAmount =
+      existingOrder && Number(existingOrder.totalAmount) > 0
+        ? Number(existingOrder.totalAmount).toFixed(2)
+        : payload.udf4 || payload.amount || '0.00';
+
+    const sig = await signPayuReceiptToken(
+      {
+        txnid: payload.txnid,
+        orderId,
+        orderNumber,
+        status: finalStatus,
+        amount: receiptAmount,
+        mihpayid: verifiedMihpayid,
+      },
+      payuConfig.salt
+    );
+
+    const redirectUrl = new URL('/order-confirmation', origin);
+    redirectUrl.searchParams.set('status', finalStatus);
+    redirectUrl.searchParams.set('paymentMethod', 'credit_card');
+    if (orderId) redirectUrl.searchParams.set('orderId', orderId);
+    if (orderNumber) redirectUrl.searchParams.set('orderNumber', orderNumber);
+    if (payload.txnid) redirectUrl.searchParams.set('txnid', payload.txnid);
+    if (verifiedMihpayid) redirectUrl.searchParams.set('mihpayid', verifiedMihpayid);
+    if (verifiedMode) redirectUrl.searchParams.set('mode', verifiedMode);
+    if (verifiedBankRef) redirectUrl.searchParams.set('bankRef', verifiedBankRef);
+    redirectUrl.searchParams.set('amount', receiptAmount);
+    if (!finalSuccess) {
+      redirectUrl.searchParams.set('reason', failureReason);
+    }
+    redirectUrl.searchParams.set('sig', sig);
+
+    return NextResponse.redirect(redirectUrl, 303);
+  } catch (err) {
+    console.error('[PayU Callback Error]', err);
+    const failUrl = new URL('/order-confirmation', origin);
+    failUrl.searchParams.set('status', 'failed');
+    failUrl.searchParams.set('paymentMethod', 'credit_card');
+    failUrl.searchParams.set('reason', 'Unexpected error while processing payment callback.');
+    return NextResponse.redirect(failUrl, 303);
+  }
+}
+
+export async function GET(request: NextRequest) {
+  const origin = resolveSafePublicOrigin(request);
+  return NextResponse.redirect(new URL('/checkout', origin), 303);
+}

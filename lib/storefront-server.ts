@@ -1,4 +1,3 @@
-import seedData from '@/lib/seed-data.json';
 import { HerbalRemedy, AilmentCategory, PromotionalBanner } from '@/lib/types';
 
 export interface StorefrontPayload {
@@ -6,12 +5,12 @@ export interface StorefrontPayload {
   categories: AilmentCategory[];
   banners: PromotionalBanner[];
   cachedAt: number;
-  source: 'memory' | 'redis' | 'edge' | 'firestore' | 'seed';
+  source: 'memory' | 'redis' | 'edge' | 'firestore' | 'empty';
 }
 
 const FIREBASE_PROJECT_ID =
   process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID || 'ifaqa-herbal-remedies';
-const REDIS_KEY = 'ifaqa:storefront:v2';
+const REDIS_KEY = 'ifaqa:storefront:live:v3';
 const MEMORY_FRESH_TTL_MS = 90_000;
 const MEMORY_STALE_TTL_MS = 600_000;
 const REDIS_TTL_SECONDS = 120;
@@ -77,7 +76,9 @@ async function fetchFirestoreCollection<T>(collectionName: string): Promise<T[]>
   if (!res.ok) {
     throw new Error(`Firestore REST ${collectionName} returned ${res.status}`);
   }
-  const json = (await res.json()) as { documents?: Array<{ name?: string; fields?: Record<string, unknown> }> };
+  const json = (await res.json()) as {
+    documents?: Array<{ name?: string; fields?: Record<string, unknown> }>;
+  };
   const docs = Array.isArray(json?.documents) ? json.documents : [];
   return docs.map((d) => decodeFirestoreDoc<T>(d)).filter(Boolean) as T[];
 }
@@ -129,35 +130,33 @@ async function writeUpstashRedis(payload: StorefrontPayload): Promise<void> {
   }
 }
 
-export function getSeedStorefrontPayload(): StorefrontPayload {
+export function getEmptyStorefrontPayload(): StorefrontPayload {
   return {
-    remedies: seedData.remedies as unknown as HerbalRemedy[],
-    categories: [...(seedData.categories as unknown as AilmentCategory[])]
-      .filter((c) => c.isActive !== false)
-      .sort((a, b) => a.displayOrder - b.displayOrder),
-    banners: [...(seedData.banners as unknown as PromotionalBanner[])]
-      .filter((b) => b.isActive)
-      .sort((a, b) => a.priorityOrder - b.priorityOrder),
+    remedies: [],
+    categories: [],
+    banners: [],
     cachedAt: Date.now(),
-    source: 'seed',
+    source: 'empty',
   };
 }
 
-export async function loadFreshStorefrontFromOrigin(): Promise<StorefrontPayload> {
-  if (globalStore.__ifaqaStorefrontInflight) {
+export async function loadFreshStorefrontFromOrigin(bypassRedis = false): Promise<StorefrontPayload> {
+  if (!bypassRedis && globalStore.__ifaqaStorefrontInflight) {
     return globalStore.__ifaqaStorefrontInflight;
   }
 
   const job = (async (): Promise<StorefrontPayload> => {
-    const redisHit = await readUpstashRedis();
-    if (redisHit) {
-      const now = Date.now();
-      globalStore.__ifaqaStorefrontCache = {
-        payload: redisHit,
-        expiresAt: now + MEMORY_FRESH_TTL_MS,
-        staleUntil: now + MEMORY_STALE_TTL_MS,
-      };
-      return redisHit;
+    if (!bypassRedis) {
+      const redisHit = await readUpstashRedis();
+      if (redisHit) {
+        const now = Date.now();
+        globalStore.__ifaqaStorefrontCache = {
+          payload: redisHit,
+          expiresAt: now + MEMORY_FRESH_TTL_MS,
+          staleUntil: now + MEMORY_STALE_TTL_MS,
+        };
+        return redisHit;
+      }
     }
 
     try {
@@ -167,30 +166,19 @@ export async function loadFreshStorefrontFromOrigin(): Promise<StorefrontPayload
         fetchFirestoreCollection<PromotionalBanner>('banners'),
       ]);
 
-      const remedies =
-        rawRemedies.length > 0
-          ? rawRemedies.sort((a, b) => {
-              const tA = new Date(a.updatedAt || a.createdAt || 0).getTime();
-              const tB = new Date(b.updatedAt || b.createdAt || 0).getTime();
-              return tB - tA;
-            })
-          : (seedData.remedies as unknown as HerbalRemedy[]);
+      const remedies = [...rawRemedies].sort((a, b) => {
+        const tA = new Date(a.updatedAt || a.createdAt || 0).getTime();
+        const tB = new Date(b.updatedAt || b.createdAt || 0).getTime();
+        return tB - tA;
+      });
 
-      const categories =
-        rawCategories.length > 0
-          ? rawCategories
-              .filter((c) => c && c.name && c.isActive !== false)
-              .sort((a, b) => a.displayOrder - b.displayOrder)
-          : [...(seedData.categories as unknown as AilmentCategory[])]
-              .filter((c) => c.isActive !== false)
-              .sort((a, b) => a.displayOrder - b.displayOrder);
+      const categories = rawCategories
+        .filter((c) => c && c.name && c.isActive !== false)
+        .sort((a, b) => (a.displayOrder ?? 99) - (b.displayOrder ?? 99));
 
-      const banners =
-        rawBanners.length > 0
-          ? rawBanners.filter((b) => b.isActive).sort((a, b) => a.priorityOrder - b.priorityOrder)
-          : [...(seedData.banners as unknown as PromotionalBanner[])]
-              .filter((b) => b.isActive)
-              .sort((a, b) => a.priorityOrder - b.priorityOrder);
+      const banners = rawBanners
+        .filter((b) => b && b.isActive)
+        .sort((a, b) => (a.priorityOrder ?? 99) - (b.priorityOrder ?? 99));
 
       const now = Date.now();
       const payload: StorefrontPayload = {
@@ -198,7 +186,7 @@ export async function loadFreshStorefrontFromOrigin(): Promise<StorefrontPayload
         categories,
         banners,
         cachedAt: now,
-        source: rawRemedies.length > 0 ? 'firestore' : 'seed',
+        source: 'firestore',
       };
 
       globalStore.__ifaqaStorefrontCache = {
@@ -209,7 +197,7 @@ export async function loadFreshStorefrontFromOrigin(): Promise<StorefrontPayload
       void writeUpstashRedis(payload);
       return payload;
     } catch {
-      return getSeedStorefrontPayload();
+      return getEmptyStorefrontPayload();
     } finally {
       globalStore.__ifaqaStorefrontInflight = undefined;
     }
@@ -220,7 +208,8 @@ export async function loadFreshStorefrontFromOrigin(): Promise<StorefrontPayload
 }
 
 /**
- * Shared server-side storefront lookup with warm isolate memory + SWR + Redis + seed fallback.
+ * Shared server-side storefront lookup strictly backed by live Firestore + Redis/Memory SWR.
+ * Never returns dummy seed data when collections are empty.
  */
 export async function getServerStorefrontData(options?: {
   bypassCache?: boolean;
@@ -243,7 +232,7 @@ export async function getServerStorefrontData(options?: {
     }
   }
 
-  const payload = await loadFreshStorefrontFromOrigin();
+  const payload = await loadFreshStorefrontFromOrigin(Boolean(options?.bypassCache));
   return { payload, cacheStatus: 'ORIGIN' };
 }
 

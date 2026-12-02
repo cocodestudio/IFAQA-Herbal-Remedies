@@ -3,11 +3,14 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { HerbalRemedy, OrderItem } from '@/lib/types';
 import { calculateShippingFee } from '@/lib/orders-service';
+import { getStorefrontData } from '@/lib/remedies-service';
 import { roundUsdCents } from '@/lib/formatters';
 
 export interface CartLineItem extends OrderItem {
   unitPriceUSD: number;
   maxStock: number;
+  freeDelivery?: boolean;
+  deliveryChargePKR?: number;
 }
 
 interface CartContextType {
@@ -56,6 +59,46 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     setIsHydrated(true);
   }, []);
 
+  // Keep cart item delivery fee & prices synced with live catalog updates
+  useEffect(() => {
+    if (!isHydrated) return;
+    let active = true;
+    void getStorefrontData()
+      .then((snap) => {
+        if (!active || !snap.remedies || snap.remedies.length === 0) return;
+        const byId = new Map(snap.remedies.map((r) => [r.id, r]));
+        setItems((prev) => {
+          if (prev.length === 0) return prev;
+          let changed = false;
+          const next = prev.map((item) => {
+            const live = byId.get(item.remedyId);
+            if (!live) return item;
+            if (
+              item.freeDelivery !== live.freeDelivery ||
+              item.deliveryChargePKR !== live.deliveryChargePKR ||
+              item.unitPrice !== live.pricePKR
+            ) {
+              changed = true;
+              return {
+                ...item,
+                unitPrice: live.pricePKR,
+                unitPriceUSD: live.priceUSD,
+                totalPrice: item.quantity * live.pricePKR,
+                freeDelivery: live.freeDelivery,
+                deliveryChargePKR: live.deliveryChargePKR,
+              };
+            }
+            return item;
+          });
+          return changed ? next : prev;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isHydrated]);
+
   // Sync to localStorage
   useEffect(() => {
     if (!isHydrated) return;
@@ -85,8 +128,12 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         const updated = [...currentItems];
         updated[existingIndex] = {
           ...existing,
+          unitPrice: remedy.pricePKR,
+          unitPriceUSD: remedy.priceUSD,
+          freeDelivery: remedy.freeDelivery,
+          deliveryChargePKR: remedy.deliveryChargePKR,
           quantity: newQty,
-          totalPrice: newQty * existing.unitPrice,
+          totalPrice: newQty * remedy.pricePKR,
         };
         return updated;
       } else {
@@ -100,6 +147,8 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
           urduName: remedy.urduName,
           unitPrice: remedy.pricePKR,
           unitPriceUSD: remedy.priceUSD,
+          freeDelivery: remedy.freeDelivery,
+          deliveryChargePKR: remedy.deliveryChargePKR,
           quantity,
           totalPrice: quantity * remedy.pricePKR,
           image: remedy.primaryImage,
@@ -167,7 +216,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
   }, 0);
 
   const subtotal = activeCurrency === 'USD' ? subtotalUSD : subtotalPKR;
-  const shippingFee = calculateShippingFee(subtotal, activeCurrency);
+  const shippingFee = calculateShippingFee(subtotal, activeCurrency, items);
   const totalAmount = activeCurrency === 'USD'
     ? Math.round((subtotal + shippingFee) * 100) / 100
     : subtotal + shippingFee;

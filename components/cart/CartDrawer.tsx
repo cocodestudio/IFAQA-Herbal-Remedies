@@ -10,7 +10,7 @@ import { formatPriceINR } from '@/lib/formatters';
 import { useLanguage } from '@/context/LanguageContext';
 
 export function CartDrawer() {
-  const { items, isOpen, closeCart, subtotalPKR, itemCount } = useCart();
+  const { items, isOpen, closeCart, subtotalPKR, shippingFee, itemCount } = useCart();
   const { t } = useLanguage();
 
   useEffect(() => {
@@ -105,6 +105,12 @@ export function CartDrawer() {
                 <span className="text-[#5A6962]">{t('subtotal')}</span>
                 <span className="font-mono text-lg font-semibold text-ifaqa-plum tabular-nums">
                   {formatPriceINR(subtotalPKR)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-xs font-sans text-[#5A6962]">
+                <span>Pan-India courier</span>
+                <span className={shippingFee === 0 ? 'font-semibold text-[#165A45]' : 'font-mono text-ifaqa-plum tabular-nums'}>
+                  {shippingFee === 0 ? 'Free' : formatPriceINR(shippingFee)}
                 </span>
               </div>
               <p className="text-xs text-[#5A6962] font-sans flex items-center gap-1.5">

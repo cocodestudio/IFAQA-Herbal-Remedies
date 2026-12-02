@@ -22,7 +22,6 @@ import { useLanguage, LanguageCode } from '@/context/LanguageContext';
 import { MobileNavDrawer } from './MobileNavDrawer';
 import { ShimmerImage } from '@/components/ui/ShimmerImage';
 import { triggerNavigationProgress } from '@/lib/nav-progress';
-import seedData from '@/lib/seed-data.json';
 import { getRemedies, getCachedStorefrontSnapshot } from '@/lib/remedies-service';
 import { HerbalRemedy } from '@/lib/types';
 import { formatPriceINR } from '@/lib/formatters';
@@ -46,9 +45,7 @@ export function Header() {
   const [searchQuery, setSearchQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
-  const [liveRemedies, setLiveRemedies] = useState<HerbalRemedy[]>(
-    () => (seedData.remedies as unknown as HerbalRemedy[]).filter((r) => r.isAvailable !== false)
-  );
+  const [liveRemedies, setLiveRemedies] = useState<HerbalRemedy[]>([]);
   const langRef = useRef<HTMLDivElement>(null);
   const desktopSearchRef = useRef<HTMLDivElement>(null);
   const mobileSearchRef = useRef<HTMLDivElement>(null);
@@ -56,12 +53,12 @@ export function Header() {
   useEffect(() => {
     let active = true;
     const snap = getCachedStorefrontSnapshot();
-    if (snap.fromCache && snap.remedies.length > 0) {
+    if (snap.fromCache) {
       setLiveRemedies(snap.remedies.filter((r) => r.isAvailable !== false));
     }
     getRemedies()
       .then((list) => {
-        if (active && Array.isArray(list) && list.length > 0) {
+        if (active && Array.isArray(list)) {
           setLiveRemedies(list.filter((r) => r.isAvailable !== false));
         }
       })

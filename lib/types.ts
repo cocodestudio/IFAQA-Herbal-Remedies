@@ -13,7 +13,8 @@ export type RemedyForm =
   | 'Khamira'
   | 'Kushta'
   | 'Raughan'
-  | 'Marham';
+  | 'Marham'
+  | (string & {});
 
 // --- Botanical Ingredient Interface ---
 export interface HerbalIngredient {
@@ -45,7 +46,7 @@ export interface HerbalRemedy {
   urduName: string;              // Classical Arabic/Urdu Script: "جوارش کمونی کبیر"
   romanUrduName: string;         // Romanized Urdu: "Jawarish Kamuni Kabir"
   slug: string;                  // URL-safe Slug: "jawarish-kamuni-kabir"
-  categoryId: AilmentCategoryId; // Foreign Key to Ailment Category
+  categoryId: AilmentCategoryId | (string & {}); // Foreign Key to Ailment Category
   categoryName: string;          // Denormalized Category Name for UI performance
   shortDescription: string;      // 1-2 sentence luxury teaser
   longDescription: string;       // In-depth botanical & clinical traditional description
@@ -57,6 +58,8 @@ export interface HerbalRemedy {
   pricePKR: number;              // Base price in Pakistani Rupees (PKR)
   comparePricePKR?: number;      // Original strikethrough price in PKR
   priceUSD: number;              // International price in US Dollars (USD)
+  freeDelivery?: boolean;        // Admin toggle: true if shipped free across India
+  deliveryChargePKR?: number;    // Per-remedy delivery fee in INR (0 when freeDelivery is true)
   stockQuantity: number;         // Current dispensary inventory
   isAvailable: boolean;          // General availability flag
   isFeatured: boolean;           // Showcase on homepage feature carousel
@@ -183,6 +186,12 @@ export interface CustomerOrder {
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
   orderStatus: OrderStatus;
+  payuTxnId?: string;
+  payuMihpayid?: string;
+  payuMode?: string;
+  bankRefNum?: string;
+  paymentFailureReason?: string;
+  paidAt?: string;
   trackingNumber?: string;
   courierName?: string;
   adminNotes?: string;

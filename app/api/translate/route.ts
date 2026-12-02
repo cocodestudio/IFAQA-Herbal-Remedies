@@ -1,12 +1,42 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { SUPPORTED_LANGUAGES } from '@/lib/languages';
 
 const MAX_ITEMS_PER_REQUEST = 50;
 const MAX_TEXT_LEN = 1200;
 const MAX_SERVER_CACHE_ENTRIES = 8000;
+const RATE_LIMIT_WINDOW_MS = 60_000;
+const RATE_LIMIT_MAX_REQUESTS = 30;
+const ALLOWED_TARGET_LANGS = new Set(
+  SUPPORTED_LANGUAGES.map((l) => l.code.toLowerCase()).filter((c) => c !== 'en')
+);
 
 const globalTranslationStore = globalThis as typeof globalThis & {
   __ifaqaTranslationCache?: Map<string, string>;
+  __ifaqaTranslateRateLimits?: Map<string, { count: number; resetAt: number }>;
 };
+
+function checkTranslateRateLimit(ip: string): boolean {
+  if (!globalTranslationStore.__ifaqaTranslateRateLimits) {
+    globalTranslationStore.__ifaqaTranslateRateLimits = new Map();
+  }
+  const map = globalTranslationStore.__ifaqaTranslateRateLimits;
+  const now = Date.now();
+  if (map.size > 2000) {
+    for (const [k, v] of map.entries()) {
+      if (v.resetAt <= now) map.delete(k);
+    }
+  }
+  const existing = map.get(ip);
+  if (!existing || existing.resetAt <= now) {
+    map.set(ip, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    return true;
+  }
+  if (existing.count >= RATE_LIMIT_MAX_REQUESTS) {
+    return false;
+  }
+  existing.count += 1;
+  return true;
+}
 
 function getServerCache(): Map<string, string> {
   if (!globalTranslationStore.__ifaqaTranslationCache) {
@@ -120,11 +150,22 @@ async function runWithConcurrency<T>(
 
 export async function POST(req: NextRequest) {
   try {
+    const clientIp =
+      req.headers.get('cf-connecting-ip') ||
+      req.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ||
+      'unknown';
+    if (!checkTranslateRateLimit(clientIp)) {
+      return NextResponse.json(
+        { error: 'Too many translation requests. Please retry shortly.' },
+        { status: 429 }
+      );
+    }
+
     const body = await req.json().catch(() => null);
     const targetLang = String(body?.targetLang || 'en').trim();
     const rawTexts: unknown[] = Array.isArray(body?.texts) ? body.texts : [];
 
-    if (!targetLang || targetLang === 'en' || !/^[a-zA-Z0-9-]{2,12}$/.test(targetLang)) {
+    if (!targetLang || targetLang === 'en' || !ALLOWED_TARGET_LANGS.has(targetLang.toLowerCase())) {
       return NextResponse.json({ translations: {} });
     }
 

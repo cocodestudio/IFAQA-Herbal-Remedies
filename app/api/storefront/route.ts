@@ -1,8 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerStorefrontData } from '@/lib/storefront-server';
 
+const REFRESH_COOLDOWN_MS = 15_000;
+const globalRefreshState = globalThis as typeof globalThis & {
+  __ifaqaLastRefreshAt?: number;
+};
+
 export async function GET(request: NextRequest) {
-  const bypass = request.nextUrl.searchParams.get('refresh') === '1';
+  const wantsRefresh = request.nextUrl.searchParams.get('refresh') === '1';
+  const configuredSecret = (process.env.STOREFRONT_REFRESH_SECRET || '').trim();
+  const providedSecret = (request.headers.get('x-refresh-secret') || '').trim();
+  const secretOk = !configuredSecret || (providedSecret !== '' && providedSecret === configuredSecret);
+  const now = Date.now();
+  const inCooldown =
+    typeof globalRefreshState.__ifaqaLastRefreshAt === 'number' &&
+    now - globalRefreshState.__ifaqaLastRefreshAt < REFRESH_COOLDOWN_MS;
+  const bypass = wantsRefresh && secretOk && !inCooldown;
+
+  if (bypass) {
+    globalRefreshState.__ifaqaLastRefreshAt = now;
+  }
 
   if (!bypass) {
     const defaultCache = (globalThis as unknown as { caches?: { default?: Cache } }).caches?.default;
@@ -44,7 +61,7 @@ export async function GET(request: NextRequest) {
       },
     });
 
-    if (defaultCache && payload.source !== 'seed') {
+    if (defaultCache && payload.source !== 'empty') {
       try {
         await defaultCache.put(request.url, response.clone());
       } catch {

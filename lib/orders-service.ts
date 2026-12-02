@@ -40,12 +40,47 @@ export function validateShippingAddress(address: ShippingAddress): { valid: bool
   return { valid: true };
 }
 
-export function calculateShippingFee(subtotal: number, currency: 'PKR' | 'USD'): number {
-  if (currency === 'PKR') {
-    return subtotal >= 5000 ? 0 : 250;
+/**
+ * Returns a single remedy's configured Pan-India delivery fee in INR.
+ * Free delivery returns 0; fixed custom charges return that integer rupee amount.
+ */
+export function getRemedyDeliveryChargePKR(item?: {
+  freeDelivery?: boolean;
+  deliveryChargePKR?: number;
+}): number {
+  if (!item || item.freeDelivery === true) return 0;
+  if (
+    typeof item.deliveryChargePKR === 'number' &&
+    Number.isFinite(item.deliveryChargePKR) &&
+    item.deliveryChargePKR > 0
+  ) {
+    return Math.round(item.deliveryChargePKR);
   }
-  // International USD shipping flat rate
-  return 15.0;
+  return 0;
+}
+
+/**
+ * Computes order-level shipping fee across cart/order items:
+ * - INR ('PKR'): 0 when all items are Free Delivery; otherwise the highest item delivery charge in cart.
+ * - Export USD orders: flat $15.
+ */
+export function calculateShippingFee(
+  subtotal: number,
+  currency: 'PKR' | 'USD',
+  items?: Array<{ freeDelivery?: boolean; deliveryChargePKR?: number }>
+): number {
+  if (currency === 'USD') {
+    return 15.0;
+  }
+  if (Array.isArray(items) && items.length > 0) {
+    let maxCharge = 0;
+    for (const item of items) {
+      const fee = getRemedyDeliveryChargePKR(item);
+      if (fee > maxCharge) maxCharge = fee;
+    }
+    return maxCharge;
+  }
+  return subtotal >= 0 ? 0 : 0;
 }
 
 export function assembleCustomerOrder(input: AssembleOrderInput): CustomerOrder {
@@ -107,6 +142,32 @@ export function assembleCustomerOrder(input: AssembleOrderInput): CustomerOrder 
   return order;
 }
 
+export async function getFirebaseAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const idToken = await firebaseAuth?.currentUser?.getIdToken();
+    if (idToken) {
+      headers.Authorization = `Bearer ${idToken}`;
+    }
+  } catch {
+    // Guest or offline fallback
+  }
+  return headers;
+}
+
+export function mirrorOrderToLocalCache(order: CustomerOrder): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const existing: CustomerOrder[] = JSON.parse(
+      localStorage.getItem('ifaqa_customer_orders') || '[]'
+    );
+    const deduped = [order, ...existing.filter((o) => o.id !== order.id)];
+    localStorage.setItem('ifaqa_customer_orders', JSON.stringify(deduped));
+  } catch (e) {
+    console.warn('Failed saving order to localStorage mirror:', e);
+  }
+}
+
 export async function placeCustomerOrder(order: CustomerOrder): Promise<{ success: boolean; orderId: string; orderNumber: string }> {
   // Validate total arithmetic
   const expectedTotal = order.currency === 'USD'
@@ -123,12 +184,17 @@ export async function placeCustomerOrder(order: CustomerOrder): Promise<{ succes
   if (db && process.env.NEXT_PUBLIC_MOCK_FALLBACK !== 'true') {
     try {
       const realUid = firebaseAuth?.currentUser?.uid;
+      const firestoreOrder: CustomerOrder = {
+        ...persistedOrder,
+        // Firestore rules allow create only for authenticated uid matching customerId or literal 'guest'
+        customerId: realUid ? realUid : 'guest',
+      };
+
+      await setDoc(doc(db, 'orders', firestoreOrder.id), firestoreOrder);
       persistedOrder = {
         ...persistedOrder,
         customerId: realUid || persistedOrder.customerId || 'guest',
       };
-
-      await setDoc(doc(db, 'orders', persistedOrder.id), persistedOrder);
     } catch (err) {
       console.warn("Firestore order write notice:", err);
     }

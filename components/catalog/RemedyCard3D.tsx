@@ -6,6 +6,7 @@ import { HerbalRemedy } from '@/lib/types';
 import { useCart } from '@/context/CartContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { formatPriceINR } from '@/lib/formatters';
+import { getRemedyDeliveryChargePKR } from '@/lib/orders-service';
 import { triggerNavigationProgress } from '@/lib/nav-progress';
 import { ShimmerImage } from '@/components/ui/ShimmerImage';
 import { Leaf, Check, Plus, Star } from 'lucide-react';
@@ -72,7 +73,9 @@ export function RemedyCard3D({ remedy }: RemedyCard3DProps) {
     </div>
   );
 
-  const freeDeliveryLabel = 'FREE delivery';
+  const deliveryCharge = getRemedyDeliveryChargePKR(remedy);
+  const deliveryTagLabel =
+    deliveryCharge === 0 ? 'FREE delivery' : `${formatPriceINR(deliveryCharge)} delivery`;
 
   const handleMouseEnter = () => {
     if (remedy.slug) {
@@ -161,7 +164,13 @@ export function RemedyCard3D({ remedy }: RemedyCard3DProps) {
             </div>
 
             <p className="text-[11px] font-sans text-[#3E524A] truncate">
-              <span className="font-semibold text-ifaqa-plum">{freeDeliveryLabel}</span>
+              <span
+                className={`font-semibold ${
+                  deliveryCharge === 0 ? 'text-[#165A45]' : 'text-ifaqa-plum'
+                }`}
+              >
+                {deliveryTagLabel}
+              </span>
               {deliveryDateLabel ? ` ${deliveryDateLabel}` : ''}
             </p>
 
@@ -248,7 +257,13 @@ export function RemedyCard3D({ remedy }: RemedyCard3DProps) {
             </p>
 
             <p className="text-xs font-sans text-[#3E524A] mt-2">
-              <span className="font-semibold text-ifaqa-plum">{freeDeliveryLabel}</span>
+              <span
+                className={`font-semibold ${
+                  deliveryCharge === 0 ? 'text-[#165A45]' : 'text-ifaqa-plum'
+                }`}
+              >
+                {deliveryTagLabel}
+              </span>
               {deliveryDateLabel ? ` ${deliveryDateLabel}` : ''}
             </p>
           </div>

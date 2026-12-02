@@ -1,0 +1,67 @@
+import { NextRequest, NextResponse } from 'next/server';
+import {
+  buildServerValidatedOrder,
+  ServerOrderRequestBody,
+  verifyFirebaseIdTokenFromRequest,
+} from '@/lib/server-order-utils';
+import {
+  createFirestoreOrderAdmin,
+  createFirestoreOrderPublicRest,
+  isServiceAccountConfigured,
+} from '@/lib/firestore-admin-rest';
+
+/**
+ * Authoritative server-side COD order creation endpoint.
+ * Prevents client-side price tampering, discount injection, and UID spoofing.
+ */
+export async function POST(request: NextRequest) {
+  try {
+    const body = (await request.json().catch(() => null)) as ServerOrderRequestBody | null;
+    if (!body) {
+      return NextResponse.json({ error: 'Invalid order payload.' }, { status: 400 });
+    }
+
+    const authInfo = await verifyFirebaseIdTokenFromRequest(request);
+    const verifiedUid = authInfo?.uid || 'guest';
+
+    const built = await buildServerValidatedOrder(body, verifiedUid, {
+      paymentMethod: 'cash_on_delivery',
+    });
+
+    if (!built.ok) {
+      return NextResponse.json({ error: built.error }, { status: built.status });
+    }
+
+    const { order } = built;
+    let persisted = false;
+
+    if (isServiceAccountConfigured()) {
+      persisted = await createFirestoreOrderAdmin(
+        order.id,
+        order as unknown as Record<string, unknown>
+      );
+    }
+
+    if (!persisted) {
+      persisted = await createFirestoreOrderPublicRest(
+        order.id,
+        order as unknown as Record<string, unknown>,
+        authInfo?.idToken
+      );
+    }
+
+    return NextResponse.json({
+      success: true,
+      orderId: order.id,
+      orderNumber: order.orderNumber,
+      persisted,
+      order,
+    });
+  } catch (err) {
+    console.error('[COD Order Create Error]', err);
+    return NextResponse.json(
+      { error: 'Unable to create order right now. Please try again.' },
+      { status: 500 }
+    );
+  }
+}

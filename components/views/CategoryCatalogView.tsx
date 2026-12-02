@@ -3,7 +3,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useParams } from 'next/navigation';
 import Link from 'next/link';
-import seedData from '@/lib/seed-data.json';
 import { getRemedies, getCategories, filterRemedies } from '@/lib/remedies-service';
 import { HerbalRemedy, AilmentCategory } from '@/lib/types';
 import { RemedyCard3D } from '@/components/catalog/RemedyCard3D';
@@ -12,7 +11,6 @@ import { FilterSidebar } from '@/components/catalog/FilterSidebar';
 import { useLanguage } from '@/context/LanguageContext';
 import { SlidersHorizontal, ChevronLeft, ChevronRight, ArrowLeft, Leaf } from 'lucide-react';
 
-const VALID_CATEGORIES = ['hazim', 'muqawwi', 'sual', 'mafasil', 'jild', 'quwwat-e-mudafiat'];
 const ITEMS_PER_PAGE = 9;
 
 interface CategoryCatalogViewProps {
@@ -27,17 +25,9 @@ export function CategoryCatalogView({
   const params = useParams();
   const categoryParam = typeof params?.category === 'string' ? params.category.toLowerCase().trim() : '';
 
-  const [remedies, setRemedies] = useState<HerbalRemedy[]>(() =>
-    initialRemedies && initialRemedies.length > 0
-      ? initialRemedies
-      : (seedData.remedies as unknown as HerbalRemedy[])
-  );
-  const [categories, setCategories] = useState<AilmentCategory[]>(() =>
-    initialCategories && initialCategories.length > 0
-      ? initialCategories
-      : (seedData.categories as unknown as AilmentCategory[])
-  );
-  const [categoriesSynced, setCategoriesSynced] = useState(false);
+  const [remedies, setRemedies] = useState<HerbalRemedy[]>(() => initialRemedies ?? []);
+  const [categories, setCategories] = useState<AilmentCategory[]>(() => initialCategories ?? []);
+  const [categoriesSynced, setCategoriesSynced] = useState(() => initialCategories !== undefined);
   const [currentPage, setCurrentPage] = useState(1);
   const { t, getCategoryTitle } = useLanguage();
 
@@ -51,8 +41,8 @@ export function CategoryCatalogView({
     async function refresh() {
       try {
         const [r, c] = await Promise.all([getRemedies(), getCategories()]);
-        if (r && r.length > 0) setRemedies(r);
-        if (c && c.length > 0) setCategories(c);
+        if (Array.isArray(r)) setRemedies(r);
+        if (Array.isArray(c)) setCategories(c);
       } finally {
         setCategoriesSynced(true);
       }
@@ -81,7 +71,6 @@ export function CategoryCatalogView({
   const isInvalidCategory = Boolean(
     categoriesSynced &&
       categoryParam &&
-      !VALID_CATEGORIES.includes(categoryParam) &&
       !activeCategory
   );
 
