@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { computePayuForwardHash, getPayuConfig } from '@/lib/payu';
 import {
-  createFirestoreOrderAdmin,
-  createFirestoreOrderPublicRest,
+  createPaymentIntentAdmin,
   isServiceAccountConfigured,
 } from '@/lib/firestore-admin-rest';
 import {
@@ -55,19 +54,15 @@ export async function POST(request: NextRequest) {
     const customerEmail = orderDraft.customerEmail || 'customer@ifaqa.in';
     const amountStr = orderDraft.totalAmount.toFixed(2);
 
-    let created = false;
+    // Stage validated order draft in `paymentIntents` (NEVER create a `placed` order in `orders` until payment succeeds)
     if (isServiceAccountConfigured()) {
-      created = await createFirestoreOrderAdmin(
-        orderDraft.id,
-        orderDraft as unknown as Record<string, unknown>
-      );
-    }
-    if (!created) {
-      await createFirestoreOrderPublicRest(
-        orderDraft.id,
-        orderDraft as unknown as Record<string, unknown>,
-        authInfo?.idToken
-      );
+      const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+      await createPaymentIntentAdmin(txnid, {
+        ...(orderDraft as unknown as Record<string, unknown>),
+        txnid,
+        intentStatus: 'initiated',
+        expiresAt,
+      });
     }
 
     const origin = resolveSafePublicOrigin(request);

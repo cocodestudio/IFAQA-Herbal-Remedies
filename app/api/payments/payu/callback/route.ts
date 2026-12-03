@@ -7,8 +7,11 @@ import {
   verifyPayuTransactionServerToServer,
 } from '@/lib/payu';
 import {
+  createFirestoreOrderAdmin,
   getFirestoreOrderAdmin,
+  getPaymentIntentAdmin,
   isServiceAccountConfigured,
+  updatePaymentIntentAdmin,
   upsertFirestoreOrderAdmin,
 } from '@/lib/firestore-admin-rest';
 import { resolveSafePublicOrigin } from '@/lib/server-order-utils';
@@ -59,13 +62,21 @@ export async function POST(request: NextRequest) {
     const orderId = payload.udf1 || '';
     const orderNumber = payload.udf2 || '';
 
-    // 1. Fetch authoritative persisted order when Service Account is configured
+    // 1. Fetch authoritative staged intent (`paymentIntents/{txnid}`) or legacy order doc
     const serviceAccountReady = isServiceAccountConfigured();
+    const stagedIntent =
+      serviceAccountReady && payload.txnid
+        ? await getPaymentIntentAdmin(payload.txnid)
+        : null;
     const existingOrder =
       serviceAccountReady && orderId ? await getFirestoreOrderAdmin(orderId) : null;
 
-    if (serviceAccountReady && orderId && existingOrder) {
-      const storedTxnId = String(existingOrder.payuTxnId || '');
+    const authoritativeSource = stagedIntent || existingOrder;
+
+    if (serviceAccountReady && authoritativeSource) {
+      const storedTxnId = String(
+        authoritativeSource.payuTxnId || authoritativeSource.txnid || ''
+      );
       if (!storedTxnId || storedTxnId !== payload.txnid) {
         const mismatchUrl = new URL('/order-confirmation', origin);
         mismatchUrl.searchParams.set('status', 'failed');
@@ -82,11 +93,19 @@ export async function POST(request: NextRequest) {
       payload.key === payuConfig.key &&
       (await verifyPayuReverseHash(payload, payuConfig));
     if (!hashValid) {
+      if (serviceAccountReady && stagedIntent) {
+        await updatePaymentIntentAdmin(payload.txnid, {
+          intentStatus: 'failed',
+          paymentFailureReason: 'Security hash verification failed.',
+          updatedAt: new Date().toISOString(),
+        });
+      }
       if (serviceAccountReady && existingOrder && existingOrder.paymentStatus !== 'verified') {
         await upsertFirestoreOrderAdmin(
           orderId,
           {
             paymentStatus: 'failed',
+            orderStatus: 'cancelled',
             paymentFailureReason: 'Security hash verification failed.',
             updatedAt: new Date().toISOString(),
           },
@@ -106,8 +125,8 @@ export async function POST(request: NextRequest) {
       return NextResponse.redirect(failUrl, 303);
     }
 
-    const expectedAmount = existingOrder
-      ? Number(existingOrder.totalAmount || 0)
+    const expectedAmount = authoritativeSource
+      ? Number(authoritativeSource.totalAmount || 0)
       : Number(payload.udf4 || 0);
     const payloadAmount = Number(payload.amount || 0);
     const payloadAmountMatches =
@@ -164,34 +183,87 @@ export async function POST(request: NextRequest) {
     const finalStatus: 'success' | 'failed' = finalSuccess ? 'success' : 'failed';
     const nowIso = new Date().toISOString();
 
-    if (serviceAccountReady && existingOrder && existingOrder.paymentStatus !== 'verified') {
-      await upsertFirestoreOrderAdmin(
-        orderId,
-        finalSuccess
-          ? {
+    if (serviceAccountReady) {
+      if (finalSuccess) {
+        // Only create an order in `orders/` ONCE payment is strictly verified!
+        if (!existingOrder && stagedIntent) {
+          const {
+            intentStatus: _intentStatus,
+            expiresAt: _expiresAt,
+            txnid: _txnid,
+            paymentFailureReason: _failReason,
+            ...cleanDraft
+          } = stagedIntent;
+
+          await createFirestoreOrderAdmin(orderId, {
+            ...cleanDraft,
+            id: orderId,
+            paymentMethod: 'credit_card',
+            paymentStatus: 'verified',
+            orderStatus: 'placed',
+            payuTxnId: payload.txnid,
+            payuMihpayid: verifiedMihpayid,
+            payuMode: verifiedMode,
+            bankRefNum: verifiedBankRef,
+            paidAt: nowIso,
+            updatedAt: nowIso,
+          });
+        } else if (existingOrder && existingOrder.paymentStatus !== 'verified') {
+          // Only upgrade pending/failed legacy record; never overwrite already-fulfilled statuses
+          await upsertFirestoreOrderAdmin(
+            orderId,
+            {
               paymentStatus: 'verified',
-              orderStatus: 'placed',
               payuTxnId: payload.txnid,
               payuMihpayid: verifiedMihpayid,
               payuMode: verifiedMode,
               bankRefNum: verifiedBankRef,
-              paidAt: nowIso,
+              paidAt: existingOrder.paidAt || nowIso,
               updatedAt: nowIso,
-            }
-          : {
+            },
+            true
+          );
+        }
+
+        if (stagedIntent && stagedIntent.intentStatus !== 'converted') {
+          await updatePaymentIntentAdmin(payload.txnid, {
+            intentStatus: 'converted',
+            orderId,
+            payuMihpayid: verifiedMihpayid,
+            convertedAt: nowIso,
+            updatedAt: nowIso,
+          });
+        }
+      } else {
+        // Payment failed/cancelled: keep it strictly inside `paymentIntents` and NEVER create a `placed` order!
+        if (stagedIntent) {
+          await updatePaymentIntentAdmin(payload.txnid, {
+            intentStatus: 'failed',
+            payuMihpayid: verifiedMihpayid,
+            paymentFailureReason: failureReason,
+            updatedAt: nowIso,
+          });
+        }
+        if (existingOrder && existingOrder.paymentStatus !== 'verified') {
+          await upsertFirestoreOrderAdmin(
+            orderId,
+            {
               paymentStatus: 'failed',
+              orderStatus: 'cancelled',
               payuTxnId: payload.txnid,
               payuMihpayid: verifiedMihpayid,
               paymentFailureReason: failureReason,
               updatedAt: nowIso,
             },
-        true
-      );
+            true
+          );
+        }
+      }
     }
 
     const receiptAmount =
-      existingOrder && Number(existingOrder.totalAmount) > 0
-        ? Number(existingOrder.totalAmount).toFixed(2)
+      authoritativeSource && Number(authoritativeSource.totalAmount) > 0
+        ? Number(authoritativeSource.totalAmount).toFixed(2)
         : payload.udf4 || payload.amount || '0.00';
 
     const sig = await signPayuReceiptToken(

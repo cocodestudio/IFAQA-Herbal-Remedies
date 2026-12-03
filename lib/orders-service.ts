@@ -239,6 +239,14 @@ export async function getOrderById(orderId: string): Promise<CustomerOrder | nul
   return null;
 }
 
+function isConfirmedCustomerOrder(order: CustomerOrder): boolean {
+  // Never surface failed or incomplete online card attempts as placed customer orders
+  if (order.paymentMethod === 'credit_card' && order.paymentStatus !== 'verified') {
+    return false;
+  }
+  return true;
+}
+
 export function mergeOrdersIntoLocalCache(freshOrders: CustomerOrder[]): void {
   if (typeof window === 'undefined' || freshOrders.length === 0) return;
   try {
@@ -247,10 +255,10 @@ export function mergeOrdersIntoLocalCache(freshOrders: CustomerOrder[]): void {
     );
     const map = new Map<string, CustomerOrder>();
     for (const o of existing) {
-      if (o?.id) map.set(o.id, o);
+      if (o?.id && isConfirmedCustomerOrder(o)) map.set(o.id, o);
     }
     for (const o of freshOrders) {
-      if (o?.id) map.set(o.id, o);
+      if (o?.id && isConfirmedCustomerOrder(o)) map.set(o.id, o);
     }
     localStorage.setItem(
       'ifaqa_customer_orders',
@@ -332,9 +340,9 @@ export async function getCustomerOrders(uid?: string, phone?: string): Promise<C
     mergeOrdersIntoLocalCache(freshRemoteOrders);
   }
 
-  return Array.from(results.values()).sort(
-    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-  );
+  return Array.from(results.values())
+    .filter(isConfirmedCustomerOrder)
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 }
 
 /**
@@ -354,10 +362,12 @@ export function subscribeToCustomerOrders(
     return onSnapshot(
       q,
       (snap) => {
-        const list: CustomerOrder[] = snap.docs.map((d) => {
-          const data = d.data() as CustomerOrder;
-          return { ...data, id: data.id || d.id };
-        });
+        const list: CustomerOrder[] = snap.docs
+          .map((d) => {
+            const data = d.data() as CustomerOrder;
+            return { ...data, id: data.id || d.id };
+          })
+          .filter(isConfirmedCustomerOrder);
         if (list.length > 0) {
           mergeOrdersIntoLocalCache(list);
           onOrdersUpdate(list);

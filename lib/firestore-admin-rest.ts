@@ -154,16 +154,17 @@ function decodeFirestoreValue(val: unknown): unknown {
 }
 
 /**
- * Reads an existing order document using Admin Service Account credentials.
+ * Reads an existing Firestore document from a collection using Admin Service Account credentials.
  */
-export async function getFirestoreOrderAdmin(
-  orderId: string
+export async function getFirestoreDocAdmin(
+  collectionName: string,
+  docId: string
 ): Promise<Record<string, unknown> | null> {
-  if (!orderId) return null;
+  if (!docId || !collectionName) return null;
   const token = await getGoogleAccessToken();
   if (!token) return null;
 
-  const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/orders/${encodeURIComponent(orderId)}`;
+  const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
   const res = await fetch(url, {
     method: 'GET',
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
@@ -173,7 +174,7 @@ export async function getFirestoreOrderAdmin(
 
   const json = (await res.json()) as { fields?: Record<string, unknown> };
   if (!json?.fields) return null;
-  const decoded: Record<string, unknown> = { id: orderId };
+  const decoded: Record<string, unknown> = { id: docId };
   for (const [k, v] of Object.entries(json.fields)) {
     const val = decodeFirestoreValue(v);
     if (val !== undefined) decoded[k] = val;
@@ -183,23 +184,24 @@ export async function getFirestoreOrderAdmin(
 
 /**
  * Create-only Firestore Admin REST helper (`POST ?documentId=...`), failing with HTTP 409
- * if the order ID already exists so existing customer orders can never be overwritten.
+ * if the document ID already exists so existing documents can never be overwritten.
  */
-export async function createFirestoreOrderAdmin(
-  orderId: string,
-  orderDoc: Record<string, unknown>
+export async function createFirestoreDocAdmin(
+  collectionName: string,
+  docId: string,
+  docPayload: Record<string, unknown>
 ): Promise<boolean> {
   const token = await getGoogleAccessToken();
   if (!token) return false;
 
   const encodedFields: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(orderDoc)) {
+  for (const [k, v] of Object.entries(docPayload)) {
     if (v !== undefined) {
       encodedFields[k] = encodeFirestoreValue(v);
     }
   }
 
-  const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/orders?documentId=${encodeURIComponent(orderId)}`;
+  const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/${encodeURIComponent(collectionName)}?documentId=${encodeURIComponent(docId)}`;
   const res = await fetch(url, {
     method: 'POST',
     headers: {
@@ -214,10 +216,11 @@ export async function createFirestoreOrderAdmin(
 }
 
 /**
- * Updates fields on an existing Firestore order document using Admin Service Account credentials.
+ * Updates fields on a Firestore document using Admin Service Account credentials.
  */
-export async function upsertFirestoreOrderAdmin(
-  orderId: string,
+export async function upsertFirestoreDocAdmin(
+  collectionName: string,
+  docId: string,
   fields: Record<string, unknown>,
   requireExisting = false
 ): Promise<boolean> {
@@ -241,7 +244,7 @@ export async function upsertFirestoreOrderAdmin(
     params.set('currentDocument.exists', 'true');
   }
 
-  const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/orders/${encodeURIComponent(orderId)}?${params.toString()}`;
+  const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}?${params.toString()}`;
   const res = await fetch(url, {
     method: 'PATCH',
     headers: {
@@ -253,6 +256,56 @@ export async function upsertFirestoreOrderAdmin(
   });
 
   return res.ok;
+}
+
+/**
+ * Reads an existing order document using Admin Service Account credentials.
+ */
+export async function getFirestoreOrderAdmin(
+  orderId: string
+): Promise<Record<string, unknown> | null> {
+  return getFirestoreDocAdmin('orders', orderId);
+}
+
+/**
+ * Create-only Firestore Admin REST helper for orders.
+ */
+export async function createFirestoreOrderAdmin(
+  orderId: string,
+  orderDoc: Record<string, unknown>
+): Promise<boolean> {
+  return createFirestoreDocAdmin('orders', orderId, orderDoc);
+}
+
+/**
+ * Updates fields on an existing Firestore order document.
+ */
+export async function upsertFirestoreOrderAdmin(
+  orderId: string,
+  fields: Record<string, unknown>,
+  requireExisting = false
+): Promise<boolean> {
+  return upsertFirestoreDocAdmin('orders', orderId, fields, requireExisting);
+}
+
+export async function createPaymentIntentAdmin(
+  txnid: string,
+  intentDoc: Record<string, unknown>
+): Promise<boolean> {
+  return createFirestoreDocAdmin('paymentIntents', txnid, intentDoc);
+}
+
+export async function getPaymentIntentAdmin(
+  txnid: string
+): Promise<Record<string, unknown> | null> {
+  return getFirestoreDocAdmin('paymentIntents', txnid);
+}
+
+export async function updatePaymentIntentAdmin(
+  txnid: string,
+  fields: Record<string, unknown>
+): Promise<boolean> {
+  return upsertFirestoreDocAdmin('paymentIntents', txnid, fields, true);
 }
 
 /**
