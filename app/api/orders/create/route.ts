@@ -69,12 +69,20 @@ export async function POST(request: NextRequest) {
         customerEmailPresent: Boolean(order.customerEmail),
         customer:
           custMailRes.status === 'fulfilled'
-            ? custMailRes.value
-            : { sent: false, error: 'Promise rejected' },
+            ? {
+                sent: custMailRes.value.sent,
+                skipped: custMailRes.value.skipped,
+                ...(custMailRes.value.messageId ? { messageId: custMailRes.value.messageId } : {}),
+              }
+            : { sent: false },
         admin:
           adminMailRes.status === 'fulfilled'
-            ? adminMailRes.value
-            : { sent: false, error: 'Promise rejected' },
+            ? {
+                sent: adminMailRes.value.sent,
+                skipped: adminMailRes.value.skipped,
+                ...(adminMailRes.value.messageId ? { messageId: adminMailRes.value.messageId } : {}),
+              }
+            : { sent: false },
       },
       order,
     });
