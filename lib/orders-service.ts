@@ -381,3 +381,55 @@ export function subscribeToCustomerOrders(
     return () => {};
   }
 }
+
+/**
+ * Cancels an order strictly while it is in 'placed' status (before Admin confirms it).
+ * Calls the verified backend route and synchronizes localStorage cache cleanly.
+ */
+export async function cancelCustomerOrder(
+  order: CustomerOrder,
+  reason: string
+): Promise<CustomerOrder> {
+  if (order.orderStatus !== 'placed') {
+    throw new Error('This order has already been confirmed and can no longer be cancelled.');
+  }
+
+  const headers = await getFirebaseAuthHeaders();
+  if (!headers.Authorization) {
+    throw new Error('Please sign in again to cancel this order.');
+  }
+
+  const res = await fetch('/api/orders/cancel', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      orderId: order.id,
+      reason: reason.trim() || 'Cancelled by customer',
+    }),
+  });
+
+  const payload = (await res.json().catch(() => ({}))) as {
+    success?: boolean;
+    order?: CustomerOrder;
+    error?: string;
+    cancellationReason?: string;
+    cancelledAt?: string;
+  };
+
+  if (!res.ok || !payload.success) {
+    throw new Error(payload.error || 'Unable to cancel this order.');
+  }
+
+  const now = payload.cancelledAt || new Date().toISOString();
+  const updatedOrder: CustomerOrder = payload.order || {
+    ...order,
+    orderStatus: 'cancelled',
+    cancellationReason: payload.cancellationReason || reason.trim() || 'Cancelled by customer',
+    cancelledBy: 'customer',
+    cancelledAt: now,
+    updatedAt: now,
+  };
+
+  mergeOrdersIntoLocalCache([updatedOrder]);
+  return updatedOrder;
+}

@@ -510,3 +510,77 @@ export async function sendReturnSubmittedEmails(
 
   return { customerSent, adminSent };
 }
+
+export async function sendOrderCancelledEmails(
+  order: CustomerOrder,
+  reason?: string
+): Promise<{ customerSent: boolean; adminSent: boolean }> {
+  const siteUrl = getStorefrontBaseUrl();
+  const adminUrl = (process.env.NEXT_PUBLIC_ADMIN_URL || 'https://admin.ifaqa.in').replace(/\/+$/, '');
+  const cleanReason = (reason || 'Cancelled by customer before dispensary confirmation').trim();
+
+  let customerSent = false;
+  if (isValidEmail(order.customerEmail)) {
+    const custHtml = `
+      <p style="margin:0 0 12px;">Hello <strong>${escapeHtml(order.customerName)}</strong>,</p>
+      <p style="margin:0 0 16px;">
+        Your order <strong>#${escapeHtml(order.orderNumber)}</strong> has been cancelled as requested before confirmation.
+      </p>
+      <div style="background-color:#FAF8F5;border:1px solid #DCE5DF;border-radius:10px;padding:14px 16px;margin-bottom:16px;font-size:13px;">
+        <div><strong>Order Number:</strong> <span style="font-family:monospace;">#${escapeHtml(order.orderNumber)}</span></div>
+        <div><strong>Order Total:</strong> ${escapeHtml(formatMoney(order.totalAmount, order.currency))}</div>
+        <div><strong>Reason:</strong> ${escapeHtml(cleanReason)}</div>
+        ${order.paymentMethod === 'credit_card' && order.paymentStatus === 'verified' ? '<div style="margin-top:6px;color:#0B2D22;"><strong>Refund Note:</strong> Prepaid amounts are refunded automatically within 5–7 business days.</div>' : ''}
+      </div>
+      <div style="text-align:center;">
+        <a href="${siteUrl}/account/orders" style="display:inline-block;background-color:#0B2D22;color:#FFFFFF;text-decoration:none;padding:11px 22px;border-radius:8px;font-size:13px;font-weight:bold;">
+          View My Orders
+        </a>
+      </div>`;
+
+    const res = await sendSesEmail({
+      to: order.customerEmail,
+      subject: `Order Cancelled #${order.orderNumber} — IFAQA Herbal Remedies`,
+      html: wrapBrandedLayout(
+        `Order Cancelled #${order.orderNumber}`,
+        'Order Cancellation Confirmation',
+        custHtml
+      ),
+      text: `Your order #${order.orderNumber} has been cancelled. Reason: ${cleanReason}`,
+    });
+    customerSent = res.sent;
+  }
+
+  let adminSent = false;
+  const adminEmail = getAdminAlertEmailAddress();
+  if (isValidEmail(adminEmail)) {
+    const adminHtml = `
+      <p style="margin:0 0 12px;"><strong>Customer Cancelled Order Before Confirmation</strong></p>
+      <div style="background-color:#FAF8F5;border:1px solid #DCE5DF;border-radius:10px;padding:14px 16px;margin-bottom:16px;font-size:13px;">
+        <div><strong>Order #:</strong> <span style="font-family:monospace;">#${escapeHtml(order.orderNumber)}</span></div>
+        <div><strong>Customer:</strong> ${escapeHtml(order.customerName)} (${escapeHtml(order.customerPhone)})</div>
+        <div><strong>Total:</strong> ${escapeHtml(formatMoney(order.totalAmount, order.currency))}</div>
+        <div><strong>Payment:</strong> ${escapeHtml(order.paymentMethod)} (${escapeHtml(order.paymentStatus)})</div>
+        <div><strong>Reason:</strong> ${escapeHtml(cleanReason)}</div>
+      </div>
+      <div style="text-align:center;">
+        <a href="${adminUrl}/orders/${encodeURIComponent(order.id)}" style="display:inline-block;background-color:#0B2D22;color:#FFFFFF;text-decoration:none;padding:11px 22px;border-radius:8px;font-size:13px;font-weight:bold;">
+          View Cancelled Order in Admin
+        </a>
+      </div>`;
+
+    const res = await sendSesEmail({
+      to: adminEmail,
+      subject: `[Order Cancelled by Customer] #${order.orderNumber} — ${order.customerName}`,
+      html: wrapBrandedLayout(
+        `Order Cancelled #${order.orderNumber}`,
+        'Admin Alert · Customer Cancellation',
+        adminHtml
+      ),
+      text: `Order #${order.orderNumber} was cancelled by ${order.customerName} (${order.customerPhone}). Reason: ${cleanReason}`,
+    });
+    adminSent = res.sent;
+  }
+
+  return { customerSent, adminSent };
+}

@@ -18,11 +18,14 @@ import {
   Download,
   RefreshCw,
   Loader2,
+  X,
+  AlertCircle,
 } from 'lucide-react';
 import { AccountShell } from '@/components/account/AccountShell';
 import { useAuth } from '@/context/AuthContext';
 import { useCart } from '@/context/CartContext';
 import {
+  cancelCustomerOrder,
   getCustomerOrders,
   subscribeToCustomerOrders,
 } from '@/lib/orders-service';
@@ -60,6 +63,14 @@ const RETURN_STAGES: Array<{ id: ReturnRequestStatus; label: string }> = [
   { id: 'pickup_scheduled', label: 'Pickup Scheduled' },
   { id: 'picked_up', label: 'Picked Up' },
   { id: 'completed', label: 'Completed' },
+];
+
+const CANCEL_REASONS = [
+  'Ordered by mistake',
+  'Need to change delivery address or mobile number',
+  'Need to add or modify remedies in my order',
+  'Delivery timeline is longer than expected',
+  'Other reason',
 ];
 
 function getStatusBadge(status: OrderStatus) {
@@ -116,6 +127,50 @@ export default function AccountOrdersPage() {
   const [activeTab, setActiveTab] = useState<FilterTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
+
+  // Order cancellation dialog state (only available before Admin confirms)
+  const [cancelTargetOrder, setCancelTargetOrder] = useState<CustomerOrder | null>(null);
+  const [cancelReason, setCancelReason] = useState<string>(CANCEL_REASONS[0]);
+  const [cancelNote, setCancelNote] = useState<string>('');
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+
+  const openCancelDialog = (order: CustomerOrder) => {
+    setCancelTargetOrder(order);
+    setCancelReason(CANCEL_REASONS[0]);
+    setCancelNote('');
+    setCancelError(null);
+  };
+
+  const handleConfirmCancelOrder = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancelTargetOrder) return;
+
+    const finalReason =
+      cancelReason === 'Other reason' && cancelNote.trim()
+        ? cancelNote.trim()
+        : cancelNote.trim()
+          ? `${cancelReason} — ${cancelNote.trim()}`
+          : cancelReason;
+
+    setCancelling(true);
+    setCancelError(null);
+    try {
+      const updated = await cancelCustomerOrder(cancelTargetOrder, finalReason);
+      setOrders((prev) =>
+        prev.map((o) => (o.id === updated.id ? updated : o))
+      );
+      setCancelTargetOrder(null);
+    } catch (err) {
+      setCancelError(
+        err instanceof Error ? err.message : 'Unable to cancel this order right now.'
+      );
+      // Re-sync orders in case Admin just moved it past 'placed'
+      void loadAllOrderData(true);
+    } finally {
+      setCancelling(false);
+    }
+  };
 
   const loadAllOrderData = async (isManualRefresh = false) => {
     if (!user) {
@@ -725,6 +780,18 @@ export default function AccountOrdersPage() {
                         <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.5} />
                         <span>Reorder items</span>
                       </button>
+
+                      {/* Cancel Order: strictly visible only before Admin confirms ('placed') */}
+                      {order.orderStatus === 'placed' && (
+                        <button
+                          type="button"
+                          onClick={() => openCancelDialog(order)}
+                          className="h-9 px-3.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-800 text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+                        >
+                          <XCircle className="w-3.5 h-3.5" strokeWidth={1.6} />
+                          <span>Cancel Order</span>
+                        </button>
+                      )}
                     </div>
 
                     <Link
@@ -738,6 +805,95 @@ export default function AccountOrdersPage() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Cancel Order Confirmation Modal */}
+      {cancelTargetOrder && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Cancel Order Confirmation"
+        >
+          <div className="bg-white rounded-2xl border border-ifaqa-plum/15 shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="px-5 py-4 border-b border-ifaqa-plum/10 flex items-center justify-between bg-ifaqa-linen/70">
+              <div>
+                <h3 className="font-serif text-lg text-ifaqa-plum">
+                  Cancel Order #{cancelTargetOrder.orderNumber}
+                </h3>
+                <p className="text-xs text-[#5A6962]">
+                  Available only before dispensary confirmation.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCancelTargetOrder(null)}
+                className="w-8 h-8 rounded-lg border border-ifaqa-plum/15 bg-white text-ifaqa-plum hover:bg-ifaqa-cashmere inline-flex items-center justify-center"
+                aria-label="Close modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmCancelOrder} className="p-5 space-y-4 text-xs">
+              {cancelError && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-900 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{cancelError}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block font-medium text-ifaqa-plum mb-1.5">
+                  Reason for cancellation
+                </label>
+                <select
+                  value={cancelReason}
+                  onChange={(e) => setCancelReason(e.target.value)}
+                  className="w-full h-10 px-3 rounded-lg border border-ifaqa-plum/15 bg-white text-ifaqa-plum text-xs focus:outline-none focus:border-ifaqa-plum"
+                >
+                  {CANCEL_REASONS.map((reasonOpt) => (
+                    <option key={reasonOpt} value={reasonOpt}>
+                      {reasonOpt}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-medium text-ifaqa-plum mb-1.5">
+                  Additional note (optional)
+                </label>
+                <textarea
+                  rows={3}
+                  value={cancelNote}
+                  onChange={(e) => setCancelNote(e.target.value)}
+                  placeholder="Share any details if you would like to reorder or modify..."
+                  className="w-full px-3 py-2 rounded-lg border border-ifaqa-plum/15 bg-white text-ifaqa-plum text-xs focus:outline-none focus:border-ifaqa-plum"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-ifaqa-plum/10">
+                <button
+                  type="button"
+                  onClick={() => setCancelTargetOrder(null)}
+                  disabled={cancelling}
+                  className="h-9 px-4 rounded-lg border border-ifaqa-plum/15 bg-white text-ifaqa-plum font-medium hover:bg-ifaqa-cashmere disabled:opacity-50"
+                >
+                  Keep Order
+                </button>
+                <button
+                  type="submit"
+                  disabled={cancelling}
+                  className="h-9 px-4 rounded-lg bg-red-700 hover:bg-red-800 text-white font-medium disabled:opacity-50 inline-flex items-center gap-1.5"
+                >
+                  {cancelling && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{cancelling ? 'Cancelling...' : 'Confirm Cancellation'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
     </AccountShell>

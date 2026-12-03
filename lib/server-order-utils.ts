@@ -2,6 +2,10 @@ import { NextRequest } from 'next/server';
 import { getServerStorefrontData } from '@/lib/storefront-server';
 import { calculateShippingFee } from '@/lib/orders-service';
 import {
+  getFirestoreDocAdmin,
+  isServiceAccountConfigured,
+} from '@/lib/firestore-admin-rest';
+import {
   generateOrderNumber,
   normalizePhoneToE164,
   validatePostalCode,
@@ -188,8 +192,22 @@ export async function buildServerValidatedOrder(
 > {
   const customerName = (body.customer?.name || '').trim();
   const formattedPhone = normalizePhoneToE164(body.customer?.phone || '');
-  const customerEmail = (body.customer?.email || '').trim();
+  let customerEmail = (body.customer?.email || '').trim();
   const addr = body.shippingAddress;
+
+  // Automatically resolve customer's saved My Account email from Firestore if checkout left it blank
+  if (!customerEmail && verifiedUid && verifiedUid !== 'guest' && isServiceAccountConfigured()) {
+    try {
+      const custDoc = await getFirestoreDocAdmin('customers', verifiedUid);
+      const profile = custDoc?.profile as Record<string, unknown> | undefined;
+      const savedEmail = String(profile?.email || custDoc?.email || '').trim();
+      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(savedEmail)) {
+        customerEmail = savedEmail;
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+  }
 
   // PayU India processes in INR ('PKR' internal catalog code); never allow USD numeric underpayment on PayU
   const currency: 'PKR' | 'USD' = options.forceInrForGateway

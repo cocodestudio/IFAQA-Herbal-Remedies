@@ -55,7 +55,7 @@ export async function POST(request: NextRequest) {
     }
 
     // Fire customer order receipt & admin alert via AWS SES (never blocks order creation)
-    await Promise.allSettled([
+    const [custMailRes, adminMailRes] = await Promise.allSettled([
       sendOrderPlacedCustomerEmail(order),
       sendNewOrderAdminAlertEmail(order),
     ]);
@@ -65,6 +65,17 @@ export async function POST(request: NextRequest) {
       orderId: order.id,
       orderNumber: order.orderNumber,
       persisted,
+      emailStatus: {
+        customerEmailPresent: Boolean(order.customerEmail),
+        customer:
+          custMailRes.status === 'fulfilled'
+            ? custMailRes.value
+            : { sent: false, error: 'Promise rejected' },
+        admin:
+          adminMailRes.status === 'fulfilled'
+            ? adminMailRes.value
+            : { sent: false, error: 'Promise rejected' },
+      },
       order,
     });
   } catch (err) {

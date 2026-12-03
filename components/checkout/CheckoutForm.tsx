@@ -12,7 +12,11 @@ import { CustomerOrder, PaymentMethod, ShippingAddress } from '@/lib/types';
 import { PaymentMethodSelector } from './PaymentMethodSelector';
 import { Button3D } from '@/components/ui/Button3D';
 import { normalizePhoneToE164, validatePostalCode } from '@/lib/formatters';
-import { getSavedAddresses, getAccountProfile } from '@/lib/account-storage';
+import {
+  getSavedAddresses,
+  getAccountProfile,
+  syncCustomerAccountFromDb,
+} from '@/lib/account-storage';
 import { triggerNavigationProgress } from '@/lib/nav-progress';
 import { Lock, AlertCircle, ShieldCheck, MapPin, User } from 'lucide-react';
 
@@ -54,33 +58,47 @@ export function CheckoutForm() {
 
   useEffect(() => {
     if (!user?.uid) return;
-    const savedProfile = getAccountProfile(user.uid);
-    const savedAddresses = getSavedAddresses(user.uid);
-    const defaultAddr = savedAddresses.find((a) => a.isDefault) || savedAddresses[0];
+    let active = true;
 
-    if (savedProfile.fullName) {
-      setRecipientName((prev) => prev || savedProfile.fullName);
-    }
-    if (savedProfile.email) {
-      setCustomerEmail((prev) => prev || savedProfile.email);
-    }
-    if (user.phoneNumber) {
-      setCustomerPhone((prev) => (prev === '+91 ' || !prev ? user.phoneNumber : prev));
-    }
+    const hydrateFromAccountCache = () => {
+      if (!active) return;
+      const savedProfile = getAccountProfile(user.uid);
+      const savedAddresses = getSavedAddresses(user.uid);
+      const defaultAddr = savedAddresses.find((a) => a.isDefault) || savedAddresses[0];
 
-    if (defaultAddr) {
-      if (defaultAddr.recipientName) {
-        setRecipientName((prev) => prev || defaultAddr.recipientName);
+      if (savedProfile.fullName) {
+        setRecipientName((prev) => prev || savedProfile.fullName);
       }
-      if (defaultAddr.phone) {
-        setCustomerPhone((prev) => (prev === '+91 ' || !prev ? defaultAddr.phone : prev));
+      if (savedProfile.email) {
+        setCustomerEmail((prev) => prev || savedProfile.email);
       }
-      setStreetAddress((prev) => prev || defaultAddr.streetAddress);
-      setCity((prev) => prev || defaultAddr.city);
-      setStateProvince((prev) => prev || defaultAddr.stateProvince);
-      setPostalCode((prev) => prev || defaultAddr.postalCode);
-      setCountry((prev) => prev || defaultAddr.country || 'India');
-    }
+      if (user.phoneNumber) {
+        setCustomerPhone((prev) => (prev === '+91 ' || !prev ? user.phoneNumber : prev));
+      }
+
+      if (defaultAddr) {
+        if (defaultAddr.recipientName) {
+          setRecipientName((prev) => prev || defaultAddr.recipientName);
+        }
+        if (defaultAddr.phone) {
+          setCustomerPhone((prev) => (prev === '+91 ' || !prev ? defaultAddr.phone : prev));
+        }
+        setStreetAddress((prev) => prev || defaultAddr.streetAddress);
+        setCity((prev) => prev || defaultAddr.city);
+        setStateProvince((prev) => prev || defaultAddr.stateProvince);
+        setPostalCode((prev) => prev || defaultAddr.postalCode);
+        setCountry((prev) => prev || defaultAddr.country || 'India');
+      }
+    };
+
+    hydrateFromAccountCache();
+    syncCustomerAccountFromDb(user.uid).then((synced) => {
+      if (synced) hydrateFromAccountCache();
+    });
+
+    return () => {
+      active = false;
+    };
   }, [user]);
 
   const handleSubmit = async (e: React.FormEvent) => {
