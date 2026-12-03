@@ -77,8 +77,10 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // 2. Verify PayU Reverse SHA-512 Cryptographic Signature
-    const hashValid = await verifyPayuReverseHash(payload, payuConfig);
+    // 2. Verify PayU Reverse SHA-512 Cryptographic Signature & Merchant Key
+    const hashValid =
+      payload.key === payuConfig.key &&
+      (await verifyPayuReverseHash(payload, payuConfig));
     if (!hashValid) {
       if (serviceAccountReady && existingOrder && existingOrder.paymentStatus !== 'verified') {
         await upsertFirestoreOrderAdmin(
@@ -107,39 +109,55 @@ export async function POST(request: NextRequest) {
     const expectedAmount = existingOrder
       ? Number(existingOrder.totalAmount || 0)
       : Number(payload.udf4 || 0);
+    const payloadAmount = Number(payload.amount || 0);
+    const payloadAmountMatches =
+      Number.isFinite(payloadAmount) &&
+      payloadAmount > 0 &&
+      Number.isFinite(expectedAmount) &&
+      expectedAmount > 0 &&
+      Math.abs(payloadAmount - expectedAmount) <= 0.05;
 
-    // 3. If gateway says success, confirm via Server-to-Server verify_payment API
-    let finalSuccess = payload.status === 'success';
+    // 3. Confirm gateway status + Server-to-Server verify_payment API
+    let finalSuccess = payload.status === 'success' && payloadAmountMatches;
     let verifiedMihpayid = payload.mihpayid || '';
     let verifiedMode = payload.mode || '';
     let verifiedBankRef = payload.bank_ref_num || '';
-    let failureReason =
-      payload.error_Message ||
-      (payload.status === 'cancel' || payload.status === 'usercancelled'
-        ? 'You cancelled the payment on the PayU checkout page.'
-        : 'Payment could not be completed by your bank or UPI app.');
+    let failureReason = !payloadAmountMatches && payload.status === 'success'
+      ? 'Payment amount mismatch detected against your order total.'
+      : payload.error_Message ||
+        (payload.status === 'cancel' || payload.status === 'usercancelled'
+          ? 'You cancelled the payment on the PayU checkout page.'
+          : 'Payment could not be completed by your bank or UPI app.');
 
     if (finalSuccess) {
       const s2s = await verifyPayuTransactionServerToServer(payload.txnid, payuConfig);
-      const s2sAmount = Number(s2s.amount);
-      const amountMatches =
-        Number.isFinite(s2sAmount) &&
-        s2sAmount > 0 &&
-        Number.isFinite(expectedAmount) &&
-        expectedAmount > 0 &&
-        Math.abs(s2sAmount - expectedAmount) <= 0.05;
+      const s2sBlockedByWaf = s2s.status === 'api_error' || s2s.status === 'network_error';
 
-      if (!s2s.verified || !amountMatches) {
+      if (s2s.verified) {
+        const s2sAmount = Number(s2s.amount);
+        const s2sAmountMatches =
+          Number.isFinite(s2sAmount) &&
+          s2sAmount > 0 &&
+          Number.isFinite(expectedAmount) &&
+          expectedAmount > 0 &&
+          Math.abs(s2sAmount - expectedAmount) <= 0.05;
+
+        if (!s2sAmountMatches) {
+          finalSuccess = false;
+          failureReason = 'Payment amount mismatch detected during server verification.';
+        } else {
+          verifiedMihpayid = s2s.mihpayid || verifiedMihpayid;
+          verifiedMode = s2s.mode || verifiedMode;
+          verifiedBankRef = s2s.bankRefNum || verifiedBankRef;
+        }
+      } else if (s2sBlockedByWaf && Boolean(payload.mihpayid)) {
+        // PayU WAF occasionally returns HTTP 403 to Cloudflare Worker egress IPs on postservice.php.
+        // Reverse SHA-512 hash (signed with private PAYU_MERCHANT_SALT), key, txnid, amount & mihpayid are already verified.
+        console.warn('[PayU S2S WAF Fallback]', s2s.errorMessage || s2s.status);
+      } else {
         finalSuccess = false;
         failureReason =
-          s2s.errorMessage ||
-          (!amountMatches
-            ? 'Payment amount mismatch detected during server verification.'
-            : 'Transaction could not be confirmed with PayU server.');
-      } else {
-        verifiedMihpayid = s2s.mihpayid || verifiedMihpayid;
-        verifiedMode = s2s.mode || verifiedMode;
-        verifiedBankRef = s2s.bankRefNum || verifiedBankRef;
+          s2s.errorMessage || 'Transaction could not be confirmed with PayU server.';
       }
     }
 

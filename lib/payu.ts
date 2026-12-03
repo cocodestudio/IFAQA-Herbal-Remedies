@@ -76,8 +76,8 @@ export function getPayuConfig(): PayuConfig | null {
         : 'https://test.payu.in/_payment',
     verifyUrl:
       env === 'live'
-        ? 'https://info.payu.in/merchant/postservice?form=2'
-        : 'https://test.payu.in/merchant/postservice?form=2',
+        ? 'https://info.payu.in/merchant/postservice.php?form=2'
+        : 'https://test.payu.in/merchant/postservice.php?form=2',
   };
 }
 
@@ -204,6 +204,7 @@ export async function verifyPayuTransactionServerToServer(
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
         Accept: 'application/json',
+        'User-Agent': 'IFAQA-PayU-Verify/1.0 (+https://ifaqa.in)',
       },
       body: body.toString(),
       signal: AbortSignal.timeout(8000),
