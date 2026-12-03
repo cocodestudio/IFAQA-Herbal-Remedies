@@ -213,6 +213,9 @@ export async function createReturnRequest(
     0
   );
 
+  const customerEmail =
+    (input.order.customerEmail || firebaseAuth?.currentUser?.email || '').trim() || undefined;
+
   const record: ReturnRequestRecord = {
     id,
     requestNumber,
@@ -221,6 +224,7 @@ export async function createReturnRequest(
     customerId: currentUid,
     customerName: input.order.shippingAddress?.recipientName || input.order.customerName,
     customerPhone: input.order.customerPhone,
+    ...(customerEmail ? { customerEmail } : {}),
     type: input.type,
     status: 'requested',
     reason: cleanReason,
@@ -239,6 +243,26 @@ export async function createReturnRequest(
   }
 
   mirrorReturnRequestsToLocal([record]);
+
+  // Trigger non-blocking customer confirmation + support@ifaqa.in admin alert email
+  if (typeof window !== 'undefined' && firebaseAuth?.currentUser) {
+    try {
+      const idToken = await firebaseAuth.currentUser.getIdToken();
+      if (idToken) {
+        void fetch('/api/returns/notify', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ record }),
+        }).catch(() => {});
+      }
+    } catch {
+      // Ignore notification errors so submission stays seamless
+    }
+  }
+
   return record;
 }
 

@@ -9,6 +9,10 @@ import {
   createFirestoreOrderPublicRest,
   isServiceAccountConfigured,
 } from '@/lib/firestore-admin-rest';
+import {
+  sendNewOrderAdminAlertEmail,
+  sendOrderPlacedCustomerEmail,
+} from '@/lib/ses-mailer';
 
 /**
  * Authoritative server-side COD order creation endpoint.
@@ -49,6 +53,12 @@ export async function POST(request: NextRequest) {
         authInfo?.idToken
       );
     }
+
+    // Fire customer order receipt & admin alert via AWS SES (never blocks order creation)
+    await Promise.allSettled([
+      sendOrderPlacedCustomerEmail(order),
+      sendNewOrderAdminAlertEmail(order),
+    ]);
 
     return NextResponse.json({
       success: true,

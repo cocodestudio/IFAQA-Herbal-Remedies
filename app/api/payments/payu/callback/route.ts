@@ -15,6 +15,11 @@ import {
   upsertFirestoreOrderAdmin,
 } from '@/lib/firestore-admin-rest';
 import { resolveSafePublicOrigin } from '@/lib/server-order-utils';
+import {
+  sendNewOrderAdminAlertEmail,
+  sendOrderPlacedCustomerEmail,
+} from '@/lib/ses-mailer';
+import type { CustomerOrder } from '@/lib/types';
 
 export async function POST(request: NextRequest) {
   const origin = resolveSafePublicOrigin(request);
@@ -182,6 +187,10 @@ export async function POST(request: NextRequest) {
 
     const finalStatus: 'success' | 'failed' = finalSuccess ? 'success' : 'failed';
     const nowIso = new Date().toISOString();
+    const wasAlreadyVerified =
+      Boolean(existingOrder && existingOrder.paymentStatus === 'verified') ||
+      Boolean(stagedIntent && stagedIntent.intentStatus === 'converted');
+    let emailOrderTarget: CustomerOrder | null = null;
 
     if (serviceAccountReady) {
       if (finalSuccess) {
@@ -195,19 +204,25 @@ export async function POST(request: NextRequest) {
             ...cleanDraft
           } = stagedIntent;
 
-          await createFirestoreOrderAdmin(orderId, {
+          const createdOrderObj = {
             ...cleanDraft,
             id: orderId,
-            paymentMethod: 'credit_card',
-            paymentStatus: 'verified',
-            orderStatus: 'placed',
+            paymentMethod: 'credit_card' as const,
+            paymentStatus: 'verified' as const,
+            orderStatus: 'placed' as const,
             payuTxnId: payload.txnid,
             payuMihpayid: verifiedMihpayid,
             payuMode: verifiedMode,
             bankRefNum: verifiedBankRef,
             paidAt: nowIso,
             updatedAt: nowIso,
-          });
+          };
+
+          await createFirestoreOrderAdmin(
+            orderId,
+            createdOrderObj as unknown as Record<string, unknown>
+          );
+          emailOrderTarget = createdOrderObj as unknown as CustomerOrder;
         } else if (existingOrder && existingOrder.paymentStatus !== 'verified') {
           // Only upgrade pending/failed legacy record; never overwrite already-fulfilled statuses
           await upsertFirestoreOrderAdmin(
@@ -223,6 +238,11 @@ export async function POST(request: NextRequest) {
             },
             true
           );
+          emailOrderTarget = {
+            ...(existingOrder as unknown as CustomerOrder),
+            id: orderId,
+            paymentStatus: 'verified',
+          };
         }
 
         if (stagedIntent && stagedIntent.intentStatus !== 'converted') {
@@ -259,6 +279,14 @@ export async function POST(request: NextRequest) {
           );
         }
       }
+    }
+
+    // Send verified customer order confirmation & admin alert email once (skip duplicate callback replays)
+    if (finalSuccess && !wasAlreadyVerified && emailOrderTarget) {
+      await Promise.allSettled([
+        sendOrderPlacedCustomerEmail(emailOrderTarget),
+        sendNewOrderAdminAlertEmail(emailOrderTarget),
+      ]);
     }
 
     const receiptAmount =
