@@ -15,15 +15,33 @@ import {
   XCircle,
   Leaf,
   MapPin,
+  Download,
+  RefreshCw,
+  Loader2,
 } from 'lucide-react';
 import { AccountShell } from '@/components/account/AccountShell';
 import { useAuth } from '@/context/AuthContext';
 import { useCart } from '@/context/CartContext';
-import { getCustomerOrders } from '@/lib/orders-service';
-import { CustomerOrder, OrderStatus } from '@/lib/types';
+import {
+  getCustomerOrders,
+  subscribeToCustomerOrders,
+} from '@/lib/orders-service';
+import { getRemedies } from '@/lib/remedies-service';
+import { downloadOrderInvoicePdf } from '@/lib/invoice-pdf';
+import {
+  evaluateOrderReturnEligibility,
+  getCustomerReturnRequests,
+  subscribeToCustomerReturnRequests,
+} from '@/lib/returns-service';
+import {
+  CustomerOrder,
+  HerbalRemedy,
+  OrderStatus,
+  ReturnRequestRecord,
+  ReturnRequestStatus,
+} from '@/lib/types';
 import { formatPriceINR, formatPriceUSD } from '@/lib/formatters';
 import seedData from '@/lib/seed-data.json';
-import { HerbalRemedy } from '@/lib/types';
 
 type FilterTab = 'all' | 'active' | 'delivered' | 'cancelled';
 
@@ -33,6 +51,15 @@ const STATUS_TIMELINE: OrderStatus[] = [
   'dispensing',
   'dispatched',
   'delivered',
+];
+
+const RETURN_STAGES: Array<{ id: ReturnRequestStatus; label: string }> = [
+  { id: 'requested', label: 'Requested' },
+  { id: 'under_review', label: 'In Review' },
+  { id: 'approved', label: 'Approved' },
+  { id: 'pickup_scheduled', label: 'Pickup Scheduled' },
+  { id: 'picked_up', label: 'Picked Up' },
+  { id: 'completed', label: 'Completed' },
 ];
 
 function getStatusBadge(status: OrderStatus) {
@@ -55,9 +82,21 @@ function getStatusBadge(status: OrderStatus) {
         classes: 'bg-ifaqa-cashmere text-ifaqa-plum border-ifaqa-mauve/40',
         icon: Truck,
       };
+    case 'dispensing':
+      return {
+        label: 'Dispensing',
+        classes: 'bg-[#EEF4F1] text-[#165A45] border-[#165A45]/25',
+        icon: Package,
+      };
+    case 'confirmed':
+      return {
+        label: 'Confirmed',
+        classes: 'bg-[#FAF5EC] text-[#7A591C] border-[#DFBA73]',
+        icon: CheckCircle2,
+      };
     default:
       return {
-        label: status.charAt(0).toUpperCase() + status.slice(1),
+        label: 'Placed',
         classes: 'bg-ifaqa-linen text-ifaqa-plum border-ifaqa-plum/15',
         icon: Clock,
       };
@@ -69,31 +108,85 @@ export default function AccountOrdersPage() {
   const { addToCart, openCart } = useCart();
 
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
+  const [returnRequests, setReturnRequests] = useState<ReturnRequestRecord[]>([]);
+  const [remediesMap, setRemediesMap] = useState<Map<string, HerbalRemedy>>(new Map());
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<FilterTab>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [expandedOrderId, setExpandedOrderId] = useState<string | null>(null);
 
-  useEffect(() => {
-    let mounted = true;
-    async function load() {
-      if (!user) {
-        if (mounted) setLoading(false);
-        return;
-      }
-      setLoading(true);
-      const data = await getCustomerOrders(user.uid, user.phoneNumber);
-      if (mounted) {
-        setOrders(data);
-        if (data.length > 0) setExpandedOrderId(data[0].id);
-        setLoading(false);
-      }
+  const loadAllOrderData = async (isManualRefresh = false) => {
+    if (!user) {
+      setLoading(false);
+      return;
     }
-    load();
+    if (isManualRefresh) {
+      setRefreshing(true);
+    } else {
+      setLoading(true);
+    }
+
+    try {
+      const [ordersData, returnsData, liveRemedies] = await Promise.all([
+        getCustomerOrders(user.uid, user.phoneNumber),
+        getCustomerReturnRequests(user.uid),
+        getRemedies(true).catch(() => []),
+      ]);
+
+      setOrders(ordersData);
+      setReturnRequests(returnsData);
+      const map = new Map<string, HerbalRemedy>();
+      for (const r of liveRemedies) {
+        if (r?.id) map.set(r.id, r);
+      }
+      setRemediesMap(map);
+      if (ordersData.length > 0 && !expandedOrderId) {
+        setExpandedOrderId(ordersData[0].id);
+      }
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAllOrderData(false);
+    if (!user?.uid) return;
+
+    const unsubOrders = subscribeToCustomerOrders(user.uid, (liveOrders) => {
+      setOrders((prev) => {
+        const merged = new Map<string, CustomerOrder>();
+        for (const o of prev) merged.set(o.id, o);
+        for (const o of liveOrders) merged.set(o.id, o);
+        return Array.from(merged.values()).sort(
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+        );
+      });
+    });
+
+    const unsubReturns = subscribeToCustomerReturnRequests(user.uid, (liveReturns) => {
+      setReturnRequests(liveReturns);
+    });
+
     return () => {
-      mounted = false;
+      unsubOrders();
+      unsubReturns();
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user]);
+
+  const handleDownloadInvoice = async (order: CustomerOrder) => {
+    setDownloadingId(order.id);
+    try {
+      await downloadOrderInvoicePdf(order);
+    } catch (err) {
+      console.error('Invoice PDF download failed:', err);
+    } finally {
+      setDownloadingId(null);
+    }
+  };
 
   const filteredOrders = useMemo(() => {
     return orders.filter((order) => {
@@ -199,15 +292,27 @@ export default function AccountOrdersPage() {
           ))}
         </div>
 
-        <div className="relative w-full md:w-64">
-          <Search className="w-4 h-4 text-[#5A6962] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" strokeWidth={1.5} />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search order # or remedy"
-            className="w-full h-9 ps-9 pe-3 rounded-lg border border-ifaqa-plum/15 focus:border-ifaqa-plum focus:outline-none text-xs text-ifaqa-plum bg-white"
-          />
+        <div className="flex items-center gap-2 w-full md:w-auto">
+          <div className="relative flex-1 md:w-60">
+            <Search className="w-4 h-4 text-[#5A6962] absolute start-3 top-1/2 -translate-y-1/2 pointer-events-none" strokeWidth={1.5} />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search order # or remedy"
+              className="w-full h-9 ps-9 pe-3 rounded-lg border border-ifaqa-plum/15 focus:border-ifaqa-plum focus:outline-none text-xs text-ifaqa-plum bg-white"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={() => loadAllOrderData(true)}
+            disabled={refreshing || loading}
+            title="Refresh live order status"
+            className="h-9 px-3 rounded-lg border border-ifaqa-plum/15 bg-white text-xs font-medium text-ifaqa-plum hover:bg-ifaqa-cashmere transition-colors inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} strokeWidth={1.5} />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
         </div>
       </div>
 
@@ -436,21 +541,191 @@ export default function AccountOrdersPage() {
                               ? formatPriceUSD(order.shippingFee)
                               : formatPriceINR(order.shippingFee)}
                           </p>
+                          {(order.courierName || order.trackingNumber) && (
+                            <div className="pt-1.5 mt-1.5 border-t border-ifaqa-plum/10 space-y-0.5">
+                              {order.courierName && (
+                                <p className="text-[#5A6962]">
+                                  Courier:{' '}
+                                  <span className="text-ifaqa-plum font-medium">
+                                    {order.courierName}
+                                  </span>
+                                </p>
+                              )}
+                              {order.trackingNumber && (
+                                <p className="text-[#5A6962] font-mono tabular-nums">
+                                  Tracking ID:{' '}
+                                  <span className="text-ifaqa-plum font-semibold">
+                                    {order.trackingNumber}
+                                  </span>
+                                </p>
+                              )}
+                            </div>
+                          )}
                         </div>
                       </div>
                     </div>
                   )}
 
+                  {/* Return / Replacement Request Tracker (when submitted) */}
+                  {(() => {
+                    const orderReturns = returnRequests.filter(
+                      (r) =>
+                        r.orderId === order.id ||
+                        r.orderNumber === order.orderNumber
+                    );
+                    if (orderReturns.length === 0) return null;
+                    return (
+                      <div className="space-y-3 pt-2">
+                        {orderReturns.map((req) => {
+                          const stageIdx = RETURN_STAGES.findIndex(
+                            (s) => s.id === req.status
+                          );
+                          return (
+                            <div
+                              key={req.id}
+                              className="p-3.5 rounded-lg border border-ifaqa-plum/15 bg-ifaqa-linen/80 space-y-3 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-2">
+                                  <RotateCcw className="w-3.5 h-3.5 text-ifaqa-plum" />
+                                  <span className="font-mono font-semibold text-ifaqa-plum">
+                                    {req.requestNumber}
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded bg-white border border-ifaqa-plum/15 text-[11px] font-medium capitalize text-ifaqa-plum">
+                                    {req.type}
+                                  </span>
+                                </div>
+                                <span
+                                  className={`px-2 py-0.5 rounded text-[11px] font-medium capitalize border ${
+                                    req.status === 'completed'
+                                      ? 'bg-[#E8F3EE] text-[#165A45] border-[#165A45]/25'
+                                      : req.status === 'rejected'
+                                      ? 'bg-red-50 text-red-800 border-red-200'
+                                      : 'bg-white text-ifaqa-plum border-ifaqa-plum/15'
+                                  }`}
+                                >
+                                  {req.status.replace(/_/g, ' ')}
+                                </span>
+                              </div>
+
+                              <div className="text-[#5A6962]">
+                                Items:{' '}
+                                <span className="text-ifaqa-plum font-medium">
+                                  {req.items
+                                    .map((i) => `${i.name} (x${i.quantity})`)
+                                    .join(', ')}
+                                </span>{' '}
+                                · Reason: {req.reason}
+                              </div>
+
+                              {req.status !== 'rejected' && (
+                                <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                                  {RETURN_STAGES.map((st, idx) => {
+                                    const reached = stageIdx >= idx;
+                                    return (
+                                      <div key={st.id} className="space-y-1">
+                                        <div
+                                          className={`h-1.5 rounded-sm ${
+                                            reached
+                                              ? 'bg-[#165A45]'
+                                              : 'bg-ifaqa-plum/10'
+                                          }`}
+                                        />
+                                        <span
+                                          className={`block text-[10px] ${
+                                            reached
+                                              ? 'text-[#165A45] font-semibold'
+                                              : 'text-[#5A6962]'
+                                          }`}
+                                        >
+                                          {st.label}
+                                        </span>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              {(req.adminNote ||
+                                req.courierName ||
+                                req.pickupTrackingNumber) && (
+                                <div className="p-2.5 rounded bg-white border border-ifaqa-plum/10 text-[11px] space-y-0.5 text-[#3E524A]">
+                                  {req.courierName && (
+                                    <div>
+                                      Pickup / Replacement Courier:{' '}
+                                      <strong className="text-ifaqa-plum">
+                                        {req.courierName}
+                                      </strong>
+                                      {req.pickupTrackingNumber
+                                        ? ` (${req.pickupTrackingNumber})`
+                                        : ''}
+                                    </div>
+                                  )}
+                                  {req.adminNote && (
+                                    <div>Dispensary Note: {req.adminNote}</div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
+
                   {/* Card Footer Buttons */}
-                  <div className="pt-3 border-t border-ifaqa-plum/10 flex flex-wrap items-center justify-between gap-3">
-                    <button
-                      type="button"
-                      onClick={() => handleReorder(order)}
-                      className="h-9 px-4 rounded-lg bg-ifaqa-plum text-ifaqa-linen hover:bg-ifaqa-blackberry text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.5} />
-                      <span>Reorder items</span>
-                    </button>
+                  <div className="pt-3 border-t border-ifaqa-plum/10 flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadInvoice(order)}
+                        disabled={downloadingId === order.id}
+                        className="h-9 px-3.5 rounded-lg border border-ifaqa-plum/20 bg-white hover:bg-ifaqa-cashmere text-ifaqa-plum text-xs font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                      >
+                        {downloadingId === order.id ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" strokeWidth={1.6} />
+                        )}
+                        <span>
+                          {downloadingId === order.id
+                            ? 'Downloading PDF...'
+                            : 'Download Invoice (PDF)'}
+                        </span>
+                      </button>
+
+                      {(() => {
+                        const elig = evaluateOrderReturnEligibility(
+                          order,
+                          remediesMap,
+                          returnRequests
+                        );
+                        if (!elig.canRequest) return null;
+                        return (
+                          <Link
+                            href={`/account/orders/${encodeURIComponent(order.id)}/return`}
+                            className="h-9 px-3.5 rounded-lg border border-[#165A45]/30 bg-[#E8F3EE] hover:bg-[#D5ECE2] text-[#165A45] text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.6} />
+                            <span>
+                              Return / Replacement
+                              {elig.maxDaysRemaining > 0
+                                ? ` (${elig.maxDaysRemaining}d left)`
+                                : ''}
+                            </span>
+                          </Link>
+                        );
+                      })()}
+
+                      <button
+                        type="button"
+                        onClick={() => handleReorder(order)}
+                        className="h-9 px-3.5 rounded-lg bg-ifaqa-plum text-ifaqa-linen hover:bg-ifaqa-blackberry text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" strokeWidth={1.5} />
+                        <span>Reorder items</span>
+                      </button>
+                    </div>
 
                     <Link
                       href={`/account/support?order=${encodeURIComponent(order.orderNumber)}`}

@@ -285,3 +285,80 @@ export async function createFirestoreOrderPublicRest(
 
   return res.ok;
 }
+
+/**
+ * Queries Firestore `orders` for a verified customer (by UID and optional verified phone number)
+ * using Admin Service Account credentials so phone-matched or guest orders sync live statuses cleanly.
+ */
+export async function queryFirestoreOrdersByCustomerAdmin(
+  uid: string,
+  phoneNumber?: string
+): Promise<Array<Record<string, unknown>>> {
+  const token = await getGoogleAccessToken();
+  if (!token) return [];
+
+  const runFieldQuery = async (
+    fieldPath: string,
+    value: string
+  ): Promise<Array<Record<string, unknown>>> => {
+    const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/(default)/documents:runQuery`;
+    const body = {
+      structuredQuery: {
+        from: [{ collectionId: 'orders' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath },
+            op: 'EQUAL',
+            value: { stringValue: value },
+          },
+        },
+        limit: 100,
+      },
+    };
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(5000),
+    });
+
+    if (!res.ok) return [];
+    const rows = (await res.json()) as Array<{
+      document?: { name?: string; fields?: Record<string, unknown> };
+    }>;
+
+    const out: Array<Record<string, unknown>> = [];
+    for (const row of rows) {
+      if (!row.document?.fields) continue;
+      const parts = String(row.document.name || '').split('/');
+      const docId = parts[parts.length - 1];
+      const obj: Record<string, unknown> = { id: docId };
+      for (const [k, v] of Object.entries(row.document.fields)) {
+        const val = decodeFirestoreValue(v);
+        if (val !== undefined) obj[k] = val;
+      }
+      if (obj.id) out.push(obj);
+    }
+    return out;
+  };
+
+  const results = new Map<string, Record<string, unknown>>();
+  const queries: Array<Promise<Array<Record<string, unknown>>>> = [];
+  if (uid) queries.push(runFieldQuery('customerId', uid));
+  const cleanPhone = (phoneNumber || '').replace(/\s+/g, '');
+  if (cleanPhone) queries.push(runFieldQuery('customerPhone', cleanPhone));
+
+  const batches = await Promise.all(queries);
+  for (const list of batches) {
+    for (const docItem of list) {
+      const id = String(docItem.id || '');
+      if (id) results.set(id, docItem);
+    }
+  }
+
+  return Array.from(results.values());
+}

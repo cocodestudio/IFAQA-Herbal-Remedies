@@ -1,4 +1,4 @@
-import { collection, doc, getDoc, getDocs, query, setDoc, where } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, onSnapshot, query, setDoc, where } from 'firebase/firestore';
 import { auth as firebaseAuth, db } from './firebase';
 import { CustomerOrder, OrderItem, ShippingAddress } from './types';
 import { validateE164Phone, validatePostalCode, generateOrderNumber, roundUsdCents } from './formatters';
@@ -239,9 +239,31 @@ export async function getOrderById(orderId: string): Promise<CustomerOrder | nul
   return null;
 }
 
+export function mergeOrdersIntoLocalCache(freshOrders: CustomerOrder[]): void {
+  if (typeof window === 'undefined' || freshOrders.length === 0) return;
+  try {
+    const existing: CustomerOrder[] = JSON.parse(
+      localStorage.getItem('ifaqa_customer_orders') || '[]'
+    );
+    const map = new Map<string, CustomerOrder>();
+    for (const o of existing) {
+      if (o?.id) map.set(o.id, o);
+    }
+    for (const o of freshOrders) {
+      if (o?.id) map.set(o.id, o);
+    }
+    localStorage.setItem(
+      'ifaqa_customer_orders',
+      JSON.stringify(Array.from(map.values()))
+    );
+  } catch (e) {
+    console.warn('Failed updating localStorage order mirror:', e);
+  }
+}
+
 /**
- * Fetches orders belonging to a signed-in customer by UID or normalized phone number,
- * merging local order mirror + Firestore orders sorted newest-first.
+ * Fetches orders belonging to a signed-in customer by UID & verified phone number,
+ * prioritizing live Firestore statuses over cached copies and syncing updates cleanly.
  */
 export async function getCustomerOrders(uid?: string, phone?: string): Promise<CustomerOrder[]> {
   const normalizedPhone = (phone || '').replace(/\s+/g, '');
@@ -262,25 +284,90 @@ export async function getCustomerOrders(uid?: string, phone?: string): Promise<C
   }
 
   const effectiveUid = firebaseAuth?.currentUser?.uid || uid;
-  if (db && process.env.NEXT_PUBLIC_MOCK_FALLBACK !== 'true' && (effectiveUid || normalizedPhone)) {
+  const freshRemoteOrders: CustomerOrder[] = [];
+
+  // 1. Direct authenticated client Firestore query strictly matching customerId == auth.uid
+  if (db && process.env.NEXT_PUBLIC_MOCK_FALLBACK !== 'true' && effectiveUid && effectiveUid !== 'guest') {
     try {
       const ordersRef = collection(db, 'orders');
-      const queries = [];
-      if (effectiveUid) queries.push(getDocs(query(ordersRef, where('customerId', '==', effectiveUid))));
-      if (normalizedPhone) queries.push(getDocs(query(ordersRef, where('customerPhone', '==', normalizedPhone))));
-      const snaps = await Promise.all(queries);
-      for (const snap of snaps) {
-        snap.forEach((docSnap) => {
-          const data = docSnap.data() as CustomerOrder;
-          results.set(data.id || docSnap.id, { ...data, id: data.id || docSnap.id });
-        });
-      }
+      const snap = await getDocs(query(ordersRef, where('customerId', '==', effectiveUid)));
+      snap.forEach((docSnap) => {
+        const data = docSnap.data() as CustomerOrder;
+        const hydrated = { ...data, id: data.id || docSnap.id };
+        results.set(hydrated.id, hydrated);
+        freshRemoteOrders.push(hydrated);
+      });
     } catch (err) {
-      console.warn("Firestore customer orders query notice:", err);
+      console.warn('Firestore customer orders UID query notice:', err);
     }
+  }
+
+  // 2. Authoritative server lookup (picks up any guest/phone-matched orders too)
+  if (typeof window !== 'undefined' && firebaseAuth?.currentUser) {
+    try {
+      const idToken = await firebaseAuth.currentUser.getIdToken();
+      if (idToken) {
+        const res = await fetch('/api/orders/my', {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${idToken}` },
+          cache: 'no-store',
+        });
+        if (res.ok) {
+          const payload = (await res.json()) as { orders?: CustomerOrder[] };
+          for (const srvOrder of payload.orders || []) {
+            if (srvOrder?.id) {
+              results.set(srvOrder.id, srvOrder);
+              freshRemoteOrders.push(srvOrder);
+            }
+          }
+        }
+      }
+    } catch {
+      // Safe fallback to direct Firestore + localStorage results
+    }
+  }
+
+  // Sync live statuses back to local cache so stale 'placed' snapshots don't linger
+  if (freshRemoteOrders.length > 0) {
+    mergeOrdersIntoLocalCache(freshRemoteOrders);
   }
 
   return Array.from(results.values()).sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
+}
+
+/**
+ * Live Firestore listener on customer's orders so stage updates made in Admin
+ * ('confirmed', 'dispensing', 'dispatched', 'delivered', tracking) reflect immediately.
+ */
+export function subscribeToCustomerOrders(
+  uid: string,
+  onOrdersUpdate: (orders: CustomerOrder[]) => void
+): () => void {
+  if (!db || process.env.NEXT_PUBLIC_MOCK_FALLBACK === 'true' || !uid || uid === 'guest') {
+    return () => {};
+  }
+
+  try {
+    const q = query(collection(db, 'orders'), where('customerId', '==', uid));
+    return onSnapshot(
+      q,
+      (snap) => {
+        const list: CustomerOrder[] = snap.docs.map((d) => {
+          const data = d.data() as CustomerOrder;
+          return { ...data, id: data.id || d.id };
+        });
+        if (list.length > 0) {
+          mergeOrdersIntoLocalCache(list);
+          onOrdersUpdate(list);
+        }
+      },
+      (err) => {
+        console.warn('Firestore orders realtime listener notice:', err);
+      }
+    );
+  } catch {
+    return () => {};
+  }
 }

@@ -21,7 +21,13 @@ export function Footer() {
     { href: '/catalog', label: t('catalog') },
     { href: '/about', label: t('about') },
     { href: '/contact', label: t('contact') },
+  ];
+
+  const legalLinks = [
     { href: '/privacy-policy', label: t('privacyPolicy') },
+    { href: '/terms-and-conditions', label: 'Terms & Conditions' },
+    { href: '/refund-policy', label: 'Refund & Cancellation Policy' },
+    { href: '/shipping-policy', label: 'Shipping & Delivery Policy' },
   ];
 
   return (
@@ -62,13 +68,23 @@ export function Footer() {
             </ul>
           </div>
 
-          {/* Column 2: Main Pages */}
+          {/* Column 2: Main Pages & Policies */}
           <div className="space-y-3">
             <h4 className="text-sm font-medium text-ifaqa-plum">
-              Quick links
+              Quick links &amp; policies
             </h4>
             <ul className="space-y-2 text-sm text-[#5A6962]">
               {pageLinks.map((link) => (
+                <li key={link.href}>
+                  <Link
+                    href={link.href}
+                    className="hover:text-ifaqa-plum transition-colors inline-block py-0.5"
+                  >
+                    {link.label}
+                  </Link>
+                </li>
+              ))}
+              {legalLinks.map((link) => (
                 <li key={link.href}>
                   <Link
                     href={link.href}
@@ -137,7 +153,18 @@ export function Footer() {
         </div>
 
         {/* Bottom Bar */}
-        <div className="pt-8 flex flex-col items-center justify-center text-center space-y-1.5 text-xs text-[#5A6962]">
+        <div className="pt-8 flex flex-col items-center justify-center text-center space-y-2 text-xs text-[#5A6962]">
+          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 pb-1">
+            {legalLinks.map((link) => (
+              <Link
+                key={link.href}
+                href={link.href}
+                className="hover:text-ifaqa-plum hover:underline transition-colors"
+              >
+                {link.label}
+              </Link>
+            ))}
+          </div>
           <p>
             © {year} IFAQA Herbal Remedies. All rights reserved.
           </p>

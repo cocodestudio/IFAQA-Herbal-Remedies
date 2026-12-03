@@ -60,6 +60,9 @@ export interface HerbalRemedy {
   priceUSD: number;              // International price in US Dollars (USD)
   freeDelivery?: boolean;        // Admin toggle: true if shipped free across India
   deliveryChargePKR?: number;    // Per-remedy delivery fee in INR (0 when freeDelivery is true)
+  returnAllowed?: boolean;       // Admin toggle: allow customer return request on website
+  replacementAllowed?: boolean;  // Admin toggle: allow customer replacement request on website
+  returnWindowDays?: number;     // Eligible days after delivery (default 7)
   stockQuantity: number;         // Current dispensary inventory
   isAvailable: boolean;          // General availability flag
   isFeatured: boolean;           // Showcase on homepage feature carousel
@@ -134,6 +137,9 @@ export interface OrderItem {
   totalPrice: number;
   image: string;
   size?: string;
+  returnAllowed?: boolean;
+  replacementAllowed?: boolean;
+  returnWindowDays?: number;
 }
 
 // --- Shipping Address Contract ---
@@ -195,6 +201,7 @@ export interface CustomerOrder {
   trackingNumber?: string;
   courierName?: string;
   adminNotes?: string;
+  deliveredAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -248,4 +255,46 @@ export interface CartItem extends OrderItem {
   remedy?: HerbalRemedy;
   maxStock: number;
   unitPriceUSD: number;
+}
+
+// --- Customer Return & Replacement Request Contracts ---
+export type ReturnRequestType = 'return' | 'replacement';
+
+export type ReturnRequestStatus =
+  | 'requested'
+  | 'under_review'
+  | 'approved'
+  | 'pickup_scheduled'
+  | 'picked_up'
+  | 'completed'
+  | 'rejected';
+
+export interface ReturnRequestItem {
+  remedyId: string;
+  sku: string;
+  name: string;
+  quantity: number;
+  unitPrice: number;
+}
+
+export interface ReturnRequestRecord {
+  id: string;
+  requestNumber: string;
+  orderId: string;
+  orderNumber: string;
+  customerId: string;
+  customerName: string;
+  customerPhone: string;
+  type: ReturnRequestType;
+  status: ReturnRequestStatus;
+  reason: string;
+  customerNote?: string;
+  items: ReturnRequestItem[];
+  refundAmount: number;
+  currency: 'PKR' | 'USD';
+  adminNote?: string;
+  courierName?: string;
+  pickupTrackingNumber?: string;
+  createdAt: string;
+  updatedAt: string;
 }

@@ -104,7 +104,7 @@ async function getWebsiteGoogleJwks(): Promise<Record<string, JsonWebKey>> {
  */
 export async function verifyFirebaseIdTokenFromRequest(
   request: NextRequest
-): Promise<{ uid: string; idToken: string } | null> {
+): Promise<{ uid: string; idToken: string; phoneNumber?: string } | null> {
   const authHeader = request.headers.get('authorization') || '';
   const match = authHeader.match(/^Bearer\s+([^\s]+)$/i);
   const idToken = match?.[1]?.trim();
@@ -123,6 +123,7 @@ export async function verifyFirebaseIdTokenFromRequest(
       aud?: string;
       iss?: string;
       sub?: string;
+      phone_number?: string;
       exp?: number;
       iat?: number;
     };
@@ -156,7 +157,14 @@ export async function verifyFirebaseIdTokenFromRequest(
       dataBytes
     );
     if (!valid) return null;
-    return { uid: payload.sub, idToken };
+    return {
+      uid: payload.sub,
+      idToken,
+      phoneNumber:
+        typeof payload.phone_number === 'string'
+          ? payload.phone_number
+          : undefined,
+    };
   } catch {
     return null;
   }
@@ -262,6 +270,12 @@ export async function buildServerValidatedOrder(
       totalPrice,
       image: remedy.primaryImage || remedy.images?.[0] || '/images/logo.png',
       size: remedy.packaging?.size,
+      returnAllowed: Boolean(remedy.returnAllowed),
+      replacementAllowed: Boolean(remedy.replacementAllowed),
+      returnWindowDays:
+        typeof remedy.returnWindowDays === 'number' && remedy.returnWindowDays > 0
+          ? remedy.returnWindowDays
+          : 7,
     });
   }
 
